@@ -4,7 +4,7 @@
 
 ## Features (v0.1)
 
-- **Millumin-style Column Dashboard**: Multi-layer matrix with per-layer opacity, Mute/Solo, GPU blend modes (`Normal`, `Add`, `Screen`, `Multiply`, `Overlay`), drag-and-drop media loading (`MP4`, `MOV`, `WebM`, `PNG`, `JPG`, `WebP`), live camera/HDMI capture input, and built-in pro-AV generators (SMPTE Color Bars, Alignment Grid, Aurora Stage Wash, Stinger Pulse, Live Timecode Burn-In).
+- **Column Dashboard**: Multi-layer matrix with per-layer opacity, Mute/Solo, GPU blend modes (`Normal`, `Add`, `Screen`, `Multiply`, `Overlay`), drag-and-drop media loading (`MP4`, `MOV`, `WebM`, `PNG`, `JPG`, `WebP`), live camera/HDMI capture input, and built-in pro-AV generators (SMPTE Color Bars, Alignment Grid, Aurora Stage Wash, Stinger Pulse, Live Timecode Burn-In).
 - **Mitti-style Cue List**: Clean sequential playback view with `ON AIR` / `NEXT` badges, one-click `GO`, transitions (`Cut`, `Crossfade`, `Dip to Black`, `Wipe Left/Right`), and operator notes.
 - **Multi-Display Fullscreen Output, Canvas Slicing & Edge Blending**: Native Rust monitor enumeration (`list_monitors`) and borderless fullscreen output windows spawned directly onto secondary HDMI/DisplayPort displays, with per-output UV **Canvas Slicing** (`Full`, `Left Half + Blend`, `Right Half + Blend`, custom `X/Y/W/H`), GPU **Projector Soft-Edge Blending** (gamma-corrected feathering), Display Identify flash, and Calibration Test Grid overlays.
 - **4-Point Perspective Corner-Pin Warping**: True 3×3 projective homography computed in WebGL2 (`CompositorEngine`) with draggable corner handles right on the live stage preview for both layers and output surfaces.
