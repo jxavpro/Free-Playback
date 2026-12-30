@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use tauri::State;
 
@@ -96,7 +96,7 @@ fn detect_decklink_runtime() -> Option<String> {
 }
 
 fn check_ffmpeg_decklink_support() -> bool {
-    let output = Command::new("ffmpeg")
+    let output = crate::hidden_command("ffmpeg")
         .args(["-hide_banner", "-devices"])
         .output();
     match output {
@@ -114,7 +114,7 @@ fn enumerate_decklink_devices(ffmpeg_has_decklink: bool) -> Vec<DeckLinkDeviceIn
 
     // 1. Try FFmpeg DeckLink device enumeration (returns exact DeckLink API names on Win/Mac/Linux)
     if ffmpeg_has_decklink {
-        if let Ok(out) = Command::new("ffmpeg")
+        if let Ok(out) = crate::hidden_command("ffmpeg")
             .args(["-hide_banner", "-f", "decklink", "-list_devices", "1", "-i", "dummy"])
             .output()
         {
@@ -150,7 +150,7 @@ fn enumerate_decklink_devices(ffmpeg_has_decklink: bool) -> Vec<DeckLinkDeviceIn
     // 2. On Windows, also query Plug-and-Play Blackmagic hardware via PowerShell if FFmpeg didn't list any
     #[cfg(target_os = "windows")]
     if devices.is_empty() {
-        if let Ok(out) = Command::new("powershell")
+        if let Ok(out) = crate::hidden_command("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
@@ -290,7 +290,7 @@ pub fn start_decklink_output(
 
     args.push(config.device_name.clone());
 
-    let child = Command::new("ffmpeg")
+    let child = crate::hidden_command("ffmpeg")
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

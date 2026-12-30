@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +25,7 @@ pub struct MediaProbeResult {
 }
 
 fn run_version_check(bin: &str) -> Option<String> {
-    let output = Command::new(bin).arg("-version").output().ok()?;
+    let output = crate::hidden_command(bin).arg("-version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -41,7 +40,7 @@ pub fn get_media_engine_status() -> MediaEngineStatus {
 
     let mut hw_accel_encoders = Vec::new();
     if ffmpeg_version.is_some() {
-        if let Ok(out) = Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output() {
+        if let Ok(out) = crate::hidden_command("ffmpeg").args(["-hide_banner", "-encoders"]).output() {
             let text = String::from_utf8_lossy(&out.stdout);
             for enc in [
                 "h264_nvenc",
@@ -70,7 +69,7 @@ pub fn get_media_engine_status() -> MediaEngineStatus {
 /// Probe a local media file using ffprobe to extract exact codec, resolution, fps, and duration.
 #[tauri::command]
 pub fn probe_media_file(file_path: String) -> Result<MediaProbeResult, String> {
-    let output = Command::new("ffprobe")
+    let output = crate::hidden_command("ffprobe")
         .args([
             "-v",
             "quiet",
@@ -191,7 +190,7 @@ pub fn transcode_to_proxy(input_path: String) -> Result<String, String> {
             "+faststart",
             &out_str,
         ]);
-        let status = Command::new("ffmpeg")
+        let status = crate::hidden_command("ffmpeg")
             .args(&args)
             .status()
             .map_err(|e| format!("Failed to invoke ffmpeg: {e}"))?;

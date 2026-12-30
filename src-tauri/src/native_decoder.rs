@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
@@ -142,7 +142,7 @@ impl NativeDecoderPool {
                 "pipe:1".to_string(),
             ]);
 
-            let mut child: Child = match Command::new("ffmpeg")
+            let mut child: Child = match crate::hidden_command("ffmpeg")
                 .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())

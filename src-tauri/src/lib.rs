@@ -13,6 +13,18 @@ use displays::OutputSyncState;
 use gpu_engine::NativeGpuState;
 use osc::OscServerState;
 
+/// Spawns a subprocess without flashing a CMD console window on Windows 11.
+pub fn hidden_command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Enable full GPU rasterization, zero-copy D3D11 hardware video decode, and ignore GPU blocklist in WebView2
