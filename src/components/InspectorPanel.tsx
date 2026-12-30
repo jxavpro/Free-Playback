@@ -70,6 +70,27 @@ export const InspectorPanel: React.FC = () => {
                 }
                 className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
               />
+
+              {selectedClip.kind === "solid" && (
+                <label className="flex items-center justify-between pt-1">
+                  <span className="text-[10px] text-slate-400">Solid Color</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={selectedClip.solidColor || "#000000"}
+                      onChange={(e) =>
+                        updateClip(selectedCol.id, selectedLayer.id, {
+                          solidColor: e.target.value,
+                        })
+                      }
+                      className="w-7 h-6 rounded bg-transparent border border-[#263046] cursor-pointer"
+                    />
+                    <span className="font-mono text-[10px] text-slate-300 uppercase">
+                      {selectedClip.solidColor || "#000000"}
+                    </span>
+                  </div>
+                </label>
+              )}
             </div>
 
             {/* Playback & Trim */}

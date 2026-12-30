@@ -34,6 +34,8 @@ export const StageMonitor: React.FC = () => {
   const [scrubbing, setScrubbing] = useState(false);
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
+  const canvasWidth = useShowStore((s) => s.canvasWidth);
+  const canvasHeight = useShowStore((s) => s.canvasHeight);
   const columns = useShowStore((s) => s.columns);
   const layers = useShowStore((s) => s.layers);
   const selection = useShowStore((s) => s.selection);
@@ -362,25 +364,29 @@ export const StageMonitor: React.FC = () => {
               Reset
             </button>
           )}
-          <span className="text-[10px] font-mono text-emerald-300/90 pl-2 border-l border-[#232a3b] truncate max-w-[220px]" title={gpuLabel}>
-            {gpuLabel} • {fps} FPS
+          <span className="text-[10px] font-mono text-emerald-300/90 pl-2 border-l border-[#232a3b] truncate max-w-[260px]" title={gpuLabel}>
+            {canvasWidth}×{canvasHeight} • {gpuLabel} • {fps} FPS
           </span>
         </div>
       </div>
 
-      {/* 16:9 Live Compositor Canvas */}
+      {/* Live Compositor Canvas (Dynamically matches Custom Canvas Aspect Ratio) */}
       <div className="p-3 flex items-center justify-center bg-[#07090d]">
         <div
           ref={containerRef}
           onPointerMove={handlePointerMove}
           onPointerUp={() => setDraggingCorner(null)}
           onPointerLeave={() => setDraggingCorner(null)}
-          className="relative w-full max-w-[680px] aspect-video bg-black rounded overflow-hidden border border-[#232a3b] shadow-2xl shadow-black/70 select-none"
+          style={{
+            aspectRatio: `${canvasWidth} / ${canvasHeight}`,
+            maxHeight: "340px",
+          }}
+          className="relative w-full max-w-[780px] bg-black rounded overflow-hidden border border-[#232a3b] shadow-2xl shadow-black/70 select-none"
         >
           <canvas
             ref={canvasRef}
-            width={1280}
-            height={720}
+            width={Math.min(1920, Math.max(640, canvasWidth))}
+            height={Math.min(1080, Math.max(360, Math.round((Math.min(1920, Math.max(640, canvasWidth)) * canvasHeight) / canvasWidth)))}
             className="w-full h-full block"
           />
 

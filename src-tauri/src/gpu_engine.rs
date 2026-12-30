@@ -60,6 +60,11 @@ pub struct OpenNativeOutputRequest {
     pub fullscreen: bool,
     pub always_on_top: bool,
     pub title: Option<String>,
+    pub use_custom_rect: Option<bool>,
+    pub custom_x: Option<i32>,
+    pub custom_y: Option<i32>,
+    pub custom_width: Option<u32>,
+    pub custom_height: Option<u32>,
 }
 
 struct NativeOutputSurface {
@@ -944,6 +949,29 @@ pub async fn open_native_output(
         }
     }
 
+    let use_custom = req.use_custom_rect.unwrap_or(false);
+    let phys_x = if use_custom {
+        target.x + req.custom_x.unwrap_or(0)
+    } else {
+        target.x
+    };
+    let phys_y = if use_custom {
+        target.y + req.custom_y.unwrap_or(0)
+    } else {
+        target.y
+    };
+    let phys_w = if use_custom {
+        req.custom_width.unwrap_or(target.width).clamp(128, 8192)
+    } else {
+        target.width
+    };
+    let phys_h = if use_custom {
+        req.custom_height.unwrap_or(target.height).clamp(128, 8192)
+    } else {
+        target.height
+    };
+    let borderless = req.fullscreen || use_custom;
+
     let scale = target.scale_factor.max(1.0);
     let title = req
         .title
@@ -952,18 +980,18 @@ pub async fn open_native_output(
     // Create pure native OS window (no WebView2!) via tauri::WindowBuilder
     let window = WindowBuilder::new(&app, &label)
         .title(title)
-        .position((target.x as f64) / scale, (target.y as f64) / scale)
-        .inner_size((target.width as f64) / scale, (target.height as f64) / scale)
-        .decorations(!req.fullscreen)
-        .always_on_top(req.always_on_top)
-        .resizable(!req.fullscreen)
-        .skip_taskbar(req.fullscreen)
+        .position((phys_x as f64) / scale, (phys_y as f64) / scale)
+        .inner_size((phys_w as f64) / scale, (phys_h as f64) / scale)
+        .decorations(!borderless)
+        .always_on_top(req.always_on_top || use_custom)
+        .resizable(!borderless)
+        .skip_taskbar(borderless)
         .build()
         .map_err(|e| format!("Failed to create native OS output window '{label}': {e}"))?;
 
-    let _ = window.set_position(PhysicalPosition::new(target.x, target.y));
-    let _ = window.set_size(PhysicalSize::new(target.width, target.height));
-    if req.fullscreen {
+    let _ = window.set_position(PhysicalPosition::new(phys_x, phys_y));
+    let _ = window.set_size(PhysicalSize::new(phys_w, phys_h));
+    if req.fullscreen && !use_custom {
         let _ = window.set_fullscreen(true);
     }
 

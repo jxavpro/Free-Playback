@@ -18,6 +18,9 @@ import {
 import { useShowStore } from "../store/useShowStore";
 
 export const OutputManagerView: React.FC = () => {
+  const canvasWidth = useShowStore((s) => s.canvasWidth);
+  const canvasHeight = useShowStore((s) => s.canvasHeight);
+  const setCanvasResolution = useShowStore((s) => s.setCanvasResolution);
   const monitors = useShowStore((s) => s.monitors);
   const outputs = useShowStore((s) => s.outputs);
   const selection = useShowStore((s) => s.selection);
@@ -62,6 +65,78 @@ export const OutputManagerView: React.FC = () => {
 
   return (
     <div className="flex-1 overflow-auto bg-[#0d1017] p-4 space-y-5">
+      {/* Section 0: Master Composition / Custom LED Canvas Resolution */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Grid3x3 className="w-4 h-4 text-cyan-400" />
+              Master Canvas Resolution (Custom LED Wall / Ultrawide / Portrait)
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Set any custom pixel resolution for your stage composition. The live Stage Monitor and native outputs adapt automatically.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1.5 text-slate-400">
+              W:
+              <input
+                type="number"
+                min={256}
+                max={8192}
+                step={2}
+                value={canvasWidth}
+                onChange={(e) =>
+                  setCanvasResolution(parseInt(e.target.value, 10) || 1920, canvasHeight)
+                }
+                className="w-20 bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1 font-mono text-slate-100 outline-none focus:border-cyan-400"
+              />
+            </label>
+            <span className="text-slate-500">×</span>
+            <label className="flex items-center gap-1.5 text-slate-400">
+              H:
+              <input
+                type="number"
+                min={256}
+                max={8192}
+                step={2}
+                value={canvasHeight}
+                onChange={(e) =>
+                  setCanvasResolution(canvasWidth, parseInt(e.target.value, 10) || 1080)
+                }
+                className="w-20 bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1 font-mono text-slate-100 outline-none focus:border-cyan-400"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+          {(
+            [
+              ["1920×1080 (HD 16:9)", 1920, 1080],
+              ["3840×2160 (4K UHD)", 3840, 2160],
+              ["3840×1080 (Dual-Wide LED)", 3840, 1080],
+              ["5760×1080 (Triple-Wide LED)", 5760, 1080],
+              ["2560×768 (Ultrawide Banner)", 2560, 768],
+              ["1080×1920 (Portrait 9:16)", 1080, 1920],
+            ] as const
+          ).map(([label, w, h]) => (
+            <button
+              key={label}
+              onClick={() => setCanvasResolution(w, h)}
+              className={`px-2.5 py-1 rounded font-mono border transition ${
+                canvasWidth === w && canvasHeight === h
+                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200 font-bold"
+                  : "bg-[#0d111a] border-[#232c40] text-slate-300 hover:border-slate-500"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* Section 1: Connected Physical Displays */}
       <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
         <div className="flex items-center justify-between mb-3">
@@ -314,17 +389,65 @@ export const OutputManagerView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Quick Canvas Slice & Soft-Edge Presets */}
+                {/* Quick Canvas Slice, Soft-Edge & Custom LED Pixel-Mapping */}
                 <div className="pt-2 border-t border-[#1e2638] flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5 text-slate-400 font-mono">
-                    <span>
-                      Slice: X {Math.round(out.slice.x * 100)}% • W {Math.round(out.slice.w * 100)}%
-                    </span>
-                    <span className="text-slate-600">|</span>
-                    <span>
-                      Edge Blend: L {Math.round(out.edgeBlend.left * 100)}% / R{" "}
-                      {Math.round(out.edgeBlend.right * 100)}%
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2 text-slate-400 font-mono">
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center gap-1.5 text-cyan-300 font-sans font-semibold cursor-pointer"
+                      title="Open borderless pixel-exact window at custom X, Y, W, H on this display (for Novastar/Brompton LED processors)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!!out.useCustomRect}
+                        onChange={(e) =>
+                          updateOutput(out.id, { useCustomRect: e.target.checked })
+                        }
+                        className="accent-cyan-400"
+                      />
+                      Custom LED Res
+                    </label>
+
+                    {out.useCustomRect ? (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5"
+                      >
+                        {(
+                          [
+                            ["X", "customX"],
+                            ["Y", "customY"],
+                            ["W", "customWidth"],
+                            ["H", "customHeight"],
+                          ] as const
+                        ).map(([lbl, field]) => (
+                          <label key={field} className="flex items-center gap-1 text-[10px]">
+                            <span className="text-slate-500">{lbl}</span>
+                            <input
+                              type="number"
+                              value={out[field] ?? 0}
+                              onChange={(e) =>
+                                updateOutput(out.id, {
+                                  [field]: parseInt(e.target.value, 10) || 0,
+                                })
+                              }
+                              className="w-16 bg-[#0b0e14] border border-[#28324a] rounded px-1.5 py-0.5 text-[11px] text-slate-100 outline-none focus:border-cyan-400"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <>
+                        <span>
+                          Slice: X {Math.round(out.slice.x * 100)}% • W {Math.round(out.slice.w * 100)}%
+                        </span>
+                        <span className="text-slate-600">|</span>
+                        <span>
+                          Edge Blend: L {Math.round(out.edgeBlend.left * 100)}% / R{" "}
+                          {Math.round(out.edgeBlend.right * 100)}%
+                        </span>
+                      </>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button

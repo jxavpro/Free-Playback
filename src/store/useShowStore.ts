@@ -243,6 +243,11 @@ function createInitialShow(): {
       enabled: false,
       fullscreen: true,
       alwaysOnTop: true,
+      useCustomRect: false,
+      customX: 0,
+      customY: 0,
+      customWidth: 1920,
+      customHeight: 1080,
       outputMode: "standard",
       lumaKeyThreshold: 0,
       cornerPin: structuredClone(DEFAULT_CORNER_PIN),
@@ -266,6 +271,8 @@ export interface SelectionTarget {
 
 interface ShowStore {
   showName: string;
+  canvasWidth: number;
+  canvasHeight: number;
   activeTab: WorkspaceTab;
   layers: Layer[];
   columns: CueColumn[];
@@ -316,6 +323,7 @@ interface ShowStore {
   // Actions
   setActiveTab: (tab: WorkspaceTab) => void;
   setShowName: (name: string) => void;
+  setCanvasResolution: (width: number, height: number) => void;
   setSelection: (sel: SelectionTarget | null) => void;
 
   // Playback
@@ -424,6 +432,8 @@ const outputChannel =
 
 export const useShowStore = create<ShowStore>((set, get) => ({
   showName: "Untitled Live Show",
+  canvasWidth: 1920,
+  canvasHeight: 1080,
   activeTab: "dashboard",
   layers: initial.layers,
   columns: initial.columns,
@@ -492,6 +502,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setShowName: (showName) => set({ showName }),
+  setCanvasResolution: (width, height) => {
+    const w = Math.max(256, Math.min(8192, Math.round(width)));
+    const h = Math.max(256, Math.min(8192, Math.round(height)));
+    set({ canvasWidth: w, canvasHeight: h });
+    get().syncOutputsNow();
+  },
   setSelection: (selection) => set({ selection }),
   setStagePreviewMode: (stagePreviewMode) => set({ stagePreviewMode }),
 
@@ -875,6 +891,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         enabled: false,
         fullscreen: true,
         alwaysOnTop: true,
+        useCustomRect: false,
+        customX: 0,
+        customY: 0,
+        customWidth: s.canvasWidth,
+        customHeight: s.canvasHeight,
         outputMode: "standard",
         lumaKeyThreshold: 0,
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
@@ -899,6 +920,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         enabled: false,
         fullscreen: true,
         alwaysOnTop: true,
+        useCustomRect: false,
+        customX: 0,
+        customY: 0,
+        customWidth: s.canvasWidth,
+        customHeight: s.canvasHeight,
         outputMode: "fill",
         lumaKeyThreshold: 0,
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
@@ -915,6 +941,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         enabled: false,
         fullscreen: true,
         alwaysOnTop: true,
+        useCustomRect: false,
+        customX: 0,
+        customY: 0,
+        customWidth: s.canvasWidth,
+        customHeight: s.canvasHeight,
         outputMode: "key",
         lumaKeyThreshold: 0,
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
@@ -1064,6 +1095,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         fullscreen: out.fullscreen,
         alwaysOnTop: out.alwaysOnTop,
         title: `Free-Playback — ${out.name}`,
+        useCustomRect: out.useCustomRect,
+        customX: out.customX,
+        customY: out.customY,
+        customWidth: out.customWidth,
+        customHeight: out.customHeight,
       });
       set((s) => {
         const outputs = s.outputs.map((o) =>
@@ -1241,6 +1277,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     return {
       version: "0.1.0",
       name: s.showName,
+      canvasWidth: s.canvasWidth,
+      canvasHeight: s.canvasHeight,
       layers: s.layers,
       columns: s.columns,
       outputs: s.outputs.map((o) => ({ ...o, enabled: false, identifyOverlay: false })),
@@ -1251,6 +1289,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     if (!data || !Array.isArray(data.layers) || !Array.isArray(data.columns)) return;
     set({
       showName: data.name || "Imported Show",
+      canvasWidth: data.canvasWidth || 1920,
+      canvasHeight: data.canvasHeight || 1080,
       layers: data.layers,
       columns: data.columns,
       outputs: Array.isArray(data.outputs) && data.outputs.length > 0 ? data.outputs : initial.outputs,
@@ -1263,6 +1303,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   syncOutputsNow: () => {
     const s = get();
     const payload = {
+      canvasWidth: s.canvasWidth,
+      canvasHeight: s.canvasHeight,
       layers: s.layers,
       columns: s.columns,
       activeColumnId: s.activeColumnId,

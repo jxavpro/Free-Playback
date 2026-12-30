@@ -94,6 +94,11 @@ export async function openOutputWindow(req: {
   fullscreen: boolean;
   alwaysOnTop: boolean;
   title?: string;
+  useCustomRect?: boolean;
+  customX?: number;
+  customY?: number;
+  customWidth?: number;
+  customHeight?: number;
 }): Promise<string> {
   if (isTauriRuntime()) {
     // Prefer Native Rust wgpu DirectX 12 / Metal / Vulkan window (ZERO WebView2 overhead!)

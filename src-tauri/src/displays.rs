@@ -32,6 +32,11 @@ pub struct OpenOutputRequest {
     pub fullscreen: bool,
     pub always_on_top: bool,
     pub title: Option<String>,
+    pub use_custom_rect: Option<bool>,
+    pub custom_x: Option<i32>,
+    pub custom_y: Option<i32>,
+    pub custom_width: Option<u32>,
+    pub custom_height: Option<u32>,
 }
 
 /// Enumerate all connected physical displays (HDMI, DisplayPort, USB-C, built-in).

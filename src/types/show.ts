@@ -118,6 +118,11 @@ export interface OutputConfig {
   enabled: boolean;
   fullscreen: boolean;
   alwaysOnTop: boolean;
+  useCustomRect: boolean;
+  customX: number;
+  customY: number;
+  customWidth: number;
+  customHeight: number;
   outputMode: OutputSignalMode;
   lumaKeyThreshold: number; // 0 = true alpha channel, >0 = derive key from luminance
   cornerPin: CornerPin;
@@ -223,6 +228,8 @@ export type WorkspaceTab = "dashboard" | "cuelist" | "audio" | "outputs";
 export interface ShowFileData {
   version: string;
   name: string;
+  canvasWidth?: number;
+  canvasHeight?: number;
   layers: Layer[];
   columns: CueColumn[];
   outputs: OutputConfig[];
