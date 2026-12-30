@@ -1,0 +1,192 @@
+import React, { useEffect, useRef } from "react";
+import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
+import { MediaPool, formatTimecode } from "../engine/MediaPool";
+import { isTauriRuntime } from "../lib/tauriBridge";
+import type { CueColumn, Layer, OutputConfig } from "../types/show";
+
+interface SyncPayload {
+  layers: Layer[];
+  columns: CueColumn[];
+  activeColumnId: string;
+  previousColumnId: string | null;
+  isPlaying: boolean;
+  masterOpacity: number;
+  blackout: boolean;
+  freeze: boolean;
+  outputs: OutputConfig[];
+  cueStartTimeMs: number;
+}
+
+/**
+ * Fullscreen OutputWindow rendered on secondary HDMI / DisplayPort monitors.
+ * Receives real-time state updates from the main console via Tauri events and BroadcastChannel.
+ */
+export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef<SyncPayload | null>(null);
+  const transitionStartRef = useRef<number>(0);
+
+  useEffect(() => {
+    const applyState = (payload: SyncPayload) => {
+      if (stateRef.current?.activeColumnId !== payload.activeColumnId) {
+        transitionStartRef.current = performance.now();
+      }
+      stateRef.current = payload;
+    };
+
+    // Listen via BroadcastChannel (browser preview + same-origin windows)
+    const channel =
+      typeof BroadcastChannel !== "undefined"
+        ? new BroadcastChannel("free-playback-sync")
+        : null;
+    if (channel) {
+      channel.onmessage = (ev) => applyState(ev.data as SyncPayload);
+    }
+
+    // Listen via Tauri native event bus (desktop Windows 11 / macOS)
+    let unlisten: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      import("@tauri-apps/api/event").then(({ listen }) => {
+        listen<SyncPayload>("output-state-sync", (ev) => {
+          applyState(ev.payload);
+        }).then((fn) => {
+          unlisten = fn;
+        });
+      });
+    }
+
+    // Resize canvas to native display pixels
+    const handleResize = () => {
+      if (!canvasRef.current) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvasRef.current.width = Math.max(640, Math.floor(window.innerWidth * dpr));
+      canvasRef.current.height = Math.max(360, Math.floor(window.innerHeight * dpr));
+    };
+    handleResize();
+    window.addEventListener("resize", handleResize);
+
+    // Allow ESC key to close output window in emergency
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        window.close();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const engine = new CompositorEngine(canvas);
+    const pool = new MediaPool();
+    let rafId = 0;
+    let lastTime = performance.now();
+    let clockSec = 0;
+
+    const renderLoop = (now: number) => {
+      rafId = requestAnimationFrame(renderLoop);
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const s = stateRef.current;
+      if (!s) return;
+      if (s.freeze) return;
+      if (s.isPlaying) clockSec += dt;
+
+      const outputCfg = s.outputs.find((o) => o.id === outputId);
+      const currCol = s.columns.find((c) => c.id === s.activeColumnId);
+      const prevCol = s.previousColumnId
+        ? s.columns.find((c) => c.id === s.previousColumnId)
+        : undefined;
+
+      const transDur = Math.max(0.001, currCol?.transitionDuration ?? 0.5);
+      const rawProgress =
+        currCol?.transition === "cut" || !prevCol
+          ? 1
+          : Math.max(0, Math.min(1, (now - transitionStartRef.current) / 1000 / transDur));
+
+      const hasSolo = s.layers.some((l) => l.solo);
+      const tc = formatTimecode((Date.now() - s.cueStartTimeMs) / 1000, 30);
+      const activeKeys = new Set<string>();
+      const renderLayers: RenderLayerInput[] = [];
+
+      const collect = (col: CueColumn | undefined, mult: number) => {
+        if (!col || mult <= 0.001) return;
+        for (const layer of s.layers) {
+          if (layer.muted) continue;
+          if (hasSolo && !layer.solo) continue;
+          const clip = col.clips[layer.id];
+          if (!clip || clip.kind === "empty") continue;
+          if (clip.kind === "video" && clip.src) {
+            activeKeys.add(`${clip.id}::${clip.src}`);
+          }
+          const src = pool.getSourceElement(clip, clockSec, s.isPlaying, tc);
+          if (!src) continue;
+          renderLayers.push({
+            id: `${col.id}-${layer.id}-${clip.id}`,
+            source: src,
+            opacity: layer.opacity * mult,
+            blendMode: layer.blendMode,
+            cornerPin: layer.cornerPin,
+            scaleX: clip.scaleX,
+            scaleY: clip.scaleY,
+            offsetX: clip.offsetX,
+            offsetY: clip.offsetY,
+            rotation: clip.rotation,
+            colorGrade: clip.colorGrade,
+          });
+        }
+      };
+
+      const transType = currCol?.transition ?? "fade";
+      if (rawProgress < 1 && prevCol) {
+        if (transType === "dipBlack") {
+          if (rawProgress < 0.5) collect(prevCol, 1 - rawProgress * 2);
+          else collect(currCol, (rawProgress - 0.5) * 2);
+        } else if (transType === "wipeLeft" || transType === "wipeRight") {
+          collect(prevCol, 1);
+          collect(currCol, 1);
+        } else {
+          collect(prevCol, 1 - rawProgress);
+          collect(currCol, rawProgress);
+        }
+      } else {
+        collect(currCol, 1);
+      }
+
+      pool.pauseAllExcept(activeKeys);
+
+      engine.render({
+        layers: renderLayers,
+        masterOpacity: s.masterOpacity * (outputCfg?.brightness ?? 1),
+        blackout: s.blackout,
+        outputCornerPin: outputCfg?.cornerPin,
+        outputSlice: outputCfg?.slice,
+        outputEdgeBlend: outputCfg?.edgeBlend,
+        transitionType: rawProgress < 1 ? transType : undefined,
+        transitionProgress: rawProgress,
+        showTestGrid: outputCfg?.showTestGrid,
+        identifyText: outputCfg?.identifyOverlay
+          ? `${outputCfg.name.toUpperCase()} • ${canvas.width}×${canvas.height}`
+          : null,
+      });
+    };
+
+    rafId = requestAnimationFrame(renderLoop);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("keydown", handleKey);
+      channel?.close();
+      unlisten?.();
+      engine.dispose();
+      pool.dispose();
+    };
+  }, [outputId]);
+
+  return (
+    <div className="w-screen h-screen bg-black overflow-hidden cursor-none select-none">
+      <canvas ref={canvasRef} className="w-full h-full block" />
+    </div>
+  );
+};

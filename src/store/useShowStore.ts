@@ -1,0 +1,989 @@
+import { create } from "zustand";
+import {
+  DEFAULT_COLOR_GRADE,
+  DEFAULT_CORNER_PIN,
+  DEFAULT_EDGE_BLEND,
+  DEFAULT_SLICE,
+  type ArtNetStatus,
+  type BlendMode,
+  type ClipItem,
+  type CornerPin,
+  type CueColumn,
+  type Layer,
+  type MediaEngineStatus,
+  type MonitorInfo,
+  type OscStatus,
+  type OutputConfig,
+  type ShowFileData,
+  type TestPatternType,
+  type TransitionType,
+  type VideoIoCapabilities,
+  type WorkspaceTab,
+} from "../types/show";
+import {
+  broadcastOutputState,
+  closeAllOutputs,
+  closeOutputWindow,
+  getMediaEngineStatus,
+  getVideoIoCapabilities,
+  listMonitors,
+  openOutputWindow,
+  sendArtNetDmx,
+  startArtNetServer,
+  startOscServer,
+  stopArtNetServer,
+  stopOscServer,
+} from "../lib/tauriBridge";
+
+let idCounter = 100;
+const uid = (prefix: string) => `${prefix}-${++idCounter}-${Math.random().toString(36).slice(2, 6)}`;
+
+function makeClip(partial: Partial<ClipItem> & Pick<ClipItem, "name" | "kind">): ClipItem {
+  return {
+    id: uid("clip"),
+    inPoint: 0,
+    outPoint: 0,
+    duration: 30,
+    playbackRate: 1,
+    volume: 1,
+    loopMode: "loop",
+    scaleX: 1,
+    scaleY: 1,
+    offsetX: 0,
+    offsetY: 0,
+    rotation: 0,
+    colorGrade: { ...DEFAULT_COLOR_GRADE },
+    ...partial,
+  };
+}
+
+function createInitialShow(): {
+  layers: Layer[];
+  columns: CueColumn[];
+  outputs: OutputConfig[];
+} {
+  const layers: Layer[] = [
+    {
+      id: "layer-bg",
+      name: "Layer 1 • Main Stage",
+      opacity: 1,
+      muted: false,
+      solo: false,
+      blendMode: "normal",
+      cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+      locked: false,
+      color: "#06b6d4",
+    },
+    {
+      id: "layer-mid",
+      name: "Layer 2 • Graphics / PIP",
+      opacity: 1,
+      muted: false,
+      solo: false,
+      blendMode: "screen",
+      cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+      locked: false,
+      color: "#a855f7",
+    },
+    {
+      id: "layer-fx",
+      name: "Layer 3 • Overlay / TC",
+      opacity: 0.85,
+      muted: false,
+      solo: false,
+      blendMode: "add",
+      cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+      locked: false,
+      color: "#10b981",
+    },
+  ];
+
+  const columns: CueColumn[] = [
+    {
+      id: "col-1",
+      number: "01",
+      name: "Lineup & Calibration",
+      color: "#0ea5e9",
+      transition: "fade",
+      transitionDuration: 0.6,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "Use to verify HDMI/DP projector alignment and aspect ratio",
+      clips: {
+        "layer-bg": makeClip({
+          name: "Alignment Grid 16:9",
+          kind: "pattern",
+          pattern: "alignment",
+          duration: 60,
+        }),
+      },
+    },
+    {
+      id: "col-2",
+      number: "02",
+      name: "SMPTE Color Bars",
+      color: "#f59e0b",
+      transition: "cut",
+      transitionDuration: 0.3,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "Color & sync pulse check",
+      clips: {
+        "layer-bg": makeClip({
+          name: "SMPTE Bars + Sync",
+          kind: "pattern",
+          pattern: "smpte",
+          duration: 60,
+        }),
+      },
+    },
+    {
+      id: "col-3",
+      number: "03",
+      name: "Doors Open Backdrop",
+      color: "#8b5cf6",
+      transition: "fade",
+      transitionDuration: 1.5,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "Ambient stage wash for audience walk-in",
+      clips: {
+        "layer-bg": makeClip({
+          name: "Aurora Stage Wash",
+          kind: "pattern",
+          pattern: "gradient",
+          duration: 120,
+        }),
+      },
+    },
+    {
+      id: "col-4",
+      number: "04",
+      name: "Show Opener Stinger",
+      color: "#ec4899",
+      transition: "wipeLeft",
+      transitionDuration: 0.8,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "High-energy opener with additive pulse layer",
+      clips: {
+        "layer-bg": makeClip({
+          name: "Aurora Stage Wash",
+          kind: "pattern",
+          pattern: "gradient",
+          duration: 60,
+        }),
+        "layer-mid": makeClip({
+          name: "KEYNOTE LIVE",
+          kind: "pattern",
+          pattern: "pulse",
+          duration: 30,
+        }),
+      },
+    },
+    {
+      id: "col-5",
+      number: "05",
+      name: "Live Timecode Check",
+      color: "#10b981",
+      transition: "fade",
+      transitionDuration: 0.5,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "SMPTE master clock verification",
+      clips: {
+        "layer-bg": makeClip({
+          name: "Master Timecode",
+          kind: "pattern",
+          pattern: "timecode",
+          duration: 60,
+        }),
+      },
+    },
+    {
+      id: "col-6",
+      number: "06",
+      name: "House Blackout",
+      color: "#475569",
+      transition: "dipBlack",
+      transitionDuration: 1.2,
+      autoFollow: false,
+      autoFollowDelay: 0,
+      notes: "Clean fade to black",
+      clips: {
+        "layer-bg": makeClip({
+          name: "Solid Black",
+          kind: "solid",
+          solidColor: "#000000",
+          duration: 10,
+        }),
+      },
+    },
+  ];
+
+  const outputs: OutputConfig[] = [
+    {
+      id: "main-stage",
+      name: "Output 1 • Main Stage",
+      monitorIndex: 1,
+      enabled: false,
+      fullscreen: true,
+      alwaysOnTop: true,
+      cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+      slice: structuredClone(DEFAULT_SLICE),
+      edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
+      showTestGrid: false,
+      identifyOverlay: false,
+      brightness: 1,
+    },
+  ];
+
+  return { layers, columns, outputs };
+}
+
+export interface SelectionTarget {
+  type: "clip" | "column" | "layer" | "output";
+  columnId?: string;
+  layerId?: string;
+  outputId?: string;
+}
+
+interface ShowStore {
+  showName: string;
+  activeTab: WorkspaceTab;
+  layers: Layer[];
+  columns: CueColumn[];
+  activeColumnId: string;
+  previousColumnId: string | null;
+  transitionStartedAt: number;
+  selection: SelectionTarget | null;
+
+  // Transport & Master
+  isPlaying: boolean;
+  cueStartTimeMs: number;
+  cueElapsedSec: number;
+  masterOpacity: number;
+  blackout: boolean;
+  freeze: boolean;
+  showSafeGuides: boolean;
+  showCornerPinHandles: boolean;
+  fps: number;
+
+  // Multi-display Outputs
+  monitors: MonitorInfo[];
+  outputs: OutputConfig[];
+  outputActiveCount: number;
+
+  // OSC Control
+  oscStatus: OscStatus;
+  oscPortInput: number;
+  oscLog: string[];
+
+  // Art-Net 4 DMX512
+  artNetStatus: ArtNetStatus;
+  artNetUniverseInput: number;
+  artNetAddressInput: number;
+  lastDmxCueChannel: number;
+
+  // Video I/O (NDI/Spout/Syphon) & FFmpeg Engine
+  videoIo: VideoIoCapabilities | null;
+  mediaEngine: MediaEngineStatus | null;
+
+  // Actions
+  setActiveTab: (tab: WorkspaceTab) => void;
+  setShowName: (name: string) => void;
+  setSelection: (sel: SelectionTarget | null) => void;
+
+  // Playback
+  triggerColumn: (columnId: string) => void;
+  goNext: () => void;
+  goPrev: () => void;
+  togglePlay: () => void;
+  stopPlayback: () => void;
+  setMasterOpacity: (val: number) => void;
+  toggleBlackout: () => void;
+  toggleFreeze: () => void;
+  toggleSafeGuides: () => void;
+  toggleCornerPinHandles: () => void;
+  setCueElapsed: (sec: number) => void;
+  setFps: (fps: number) => void;
+
+  // Layers
+  addLayer: () => void;
+  removeLayer: (layerId: string) => void;
+  updateLayer: (layerId: string, patch: Partial<Layer>) => void;
+  resetLayerCornerPin: (layerId: string) => void;
+
+  // Columns / Cues
+  addColumn: (name?: string) => void;
+  duplicateColumn: (columnId: string) => void;
+  removeColumn: (columnId: string) => void;
+  updateColumn: (columnId: string, patch: Partial<CueColumn>) => void;
+
+  // Clips
+  setClip: (columnId: string, layerId: string, clip: ClipItem | null) => void;
+  updateClip: (columnId: string, layerId: string, patch: Partial<ClipItem>) => void;
+  assignPatternClip: (columnId: string, layerId: string, pattern: TestPatternType, name: string) => void;
+  assignCameraClip: (columnId: string, layerId: string) => void;
+  assignSolidClip: (columnId: string, layerId: string, color: string) => void;
+  assignMediaClip: (
+    columnId: string,
+    layerId: string,
+    media: { name: string; src: string; filePath?: string; kind: "video" | "image" }
+  ) => void;
+
+  // Outputs
+  refreshMonitors: () => Promise<void>;
+  refreshSystemCapabilities: () => Promise<void>;
+  addOutput: () => void;
+  removeOutput: (outputId: string) => Promise<void>;
+  updateOutput: (outputId: string, patch: Partial<OutputConfig>) => void;
+  resetOutputCornerPin: (outputId: string) => void;
+  applyOutputSlicePreset: (outputId: string, preset: "full" | "leftHalf" | "rightHalf") => void;
+  toggleOutputLive: (outputId: string) => Promise<void>;
+  toggleAllOutputs: () => Promise<void>;
+  flashIdentifyOutputs: () => void;
+
+  // OSC
+  setOscPortInput: (port: number) => void;
+  toggleOscServer: () => Promise<void>;
+  handleOscCommand: (address: string, args: unknown[]) => void;
+
+  // Art-Net DMX512
+  setArtNetUniverseInput: (u: number) => void;
+  setArtNetAddressInput: (a: number) => void;
+  toggleArtNetServer: () => Promise<void>;
+  handleArtNetDmx: (channels: number[], sender: string) => void;
+  sendTestArtNetPacket: (targetIp: string) => Promise<void>;
+
+  // Persistence & Sync
+  exportShowData: () => ShowFileData;
+  importShowData: (data: ShowFileData) => void;
+  syncOutputsNow: () => void;
+}
+
+const initial = createInitialShow();
+
+// Shared BroadcastChannel for browser-mode multi-window sync
+const outputChannel =
+  typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel("free-playback-sync")
+    : null;
+
+export const useShowStore = create<ShowStore>((set, get) => ({
+  showName: "Untitled Live Show",
+  activeTab: "dashboard",
+  layers: initial.layers,
+  columns: initial.columns,
+  activeColumnId: initial.columns[2].id, // Start on Aurora Stage Wash so preview looks alive immediately
+  previousColumnId: null,
+  transitionStartedAt: 0,
+  selection: {
+    type: "clip",
+    columnId: initial.columns[2].id,
+    layerId: initial.layers[0].id,
+  },
+
+  isPlaying: true,
+  cueStartTimeMs: Date.now(),
+  cueElapsedSec: 0,
+  masterOpacity: 1,
+  blackout: false,
+  freeze: false,
+  showSafeGuides: false,
+  showCornerPinHandles: false,
+  fps: 60,
+
+  monitors: [],
+  outputs: initial.outputs,
+  outputActiveCount: 0,
+
+  oscStatus: { running: false, port: 8000, lastMessage: null },
+  oscPortInput: 8000,
+  oscLog: [],
+
+  artNetStatus: {
+    running: false,
+    port: 6454,
+    universe: 0,
+    startAddress: 1,
+    packetsReceived: 0,
+    lastSender: null,
+    dmxPreview: new Array(32).fill(0),
+  },
+  artNetUniverseInput: 0,
+  artNetAddressInput: 1,
+  lastDmxCueChannel: 0,
+
+  videoIo: null,
+  mediaEngine: null,
+
+  setActiveTab: (activeTab) => set({ activeTab }),
+  setShowName: (showName) => set({ showName }),
+  setSelection: (selection) => set({ selection }),
+
+  triggerColumn: (columnId) => {
+    const state = get();
+    const exists = state.columns.some((c) => c.id === columnId);
+    if (!exists) return;
+    set({
+      previousColumnId: state.activeColumnId !== columnId ? state.activeColumnId : state.previousColumnId,
+      activeColumnId: columnId,
+      transitionStartedAt: performance.now(),
+      isPlaying: true,
+      cueStartTimeMs: Date.now(),
+      cueElapsedSec: 0,
+    });
+    get().syncOutputsNow();
+  },
+
+  goNext: () => {
+    const { columns, activeColumnId, triggerColumn } = get();
+    if (columns.length === 0) return;
+    const idx = columns.findIndex((c) => c.id === activeColumnId);
+    const next = columns[(idx + 1) % columns.length];
+    triggerColumn(next.id);
+  },
+
+  goPrev: () => {
+    const { columns, activeColumnId, triggerColumn } = get();
+    if (columns.length === 0) return;
+    const idx = columns.findIndex((c) => c.id === activeColumnId);
+    const prev = columns[(idx - 1 + columns.length) % columns.length];
+    triggerColumn(prev.id);
+  },
+
+  togglePlay: () => {
+    set((s) => ({ isPlaying: !s.isPlaying }));
+    get().syncOutputsNow();
+  },
+
+  stopPlayback: () => {
+    set({ isPlaying: false, cueElapsedSec: 0 });
+    get().syncOutputsNow();
+  },
+
+  setMasterOpacity: (val) => {
+    set({ masterOpacity: Math.max(0, Math.min(1, val)) });
+    get().syncOutputsNow();
+  },
+
+  toggleBlackout: () => {
+    set((s) => ({ blackout: !s.blackout }));
+    get().syncOutputsNow();
+  },
+
+  toggleFreeze: () => {
+    set((s) => ({ freeze: !s.freeze }));
+    get().syncOutputsNow();
+  },
+
+  toggleSafeGuides: () => set((s) => ({ showSafeGuides: !s.showSafeGuides })),
+  toggleCornerPinHandles: () => set((s) => ({ showCornerPinHandles: !s.showCornerPinHandles })),
+  setCueElapsed: (cueElapsedSec) => set({ cueElapsedSec }),
+  setFps: (fps) => set({ fps }),
+
+  addLayer: () => {
+    const palette = ["#06b6d4", "#a855f7", "#10b981", "#f59e0b", "#f43f5e", "#3b82f6"];
+    set((s) => {
+      const idx = s.layers.length + 1;
+      const newLayer: Layer = {
+        id: uid("layer"),
+        name: `Layer ${idx}`,
+        opacity: 1,
+        muted: false,
+        solo: false,
+        blendMode: "normal",
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        locked: false,
+        color: palette[(idx - 1) % palette.length],
+      };
+      return { layers: [...s.layers, newLayer] };
+    });
+    get().syncOutputsNow();
+  },
+
+  removeLayer: (layerId) => {
+    set((s) => {
+      if (s.layers.length <= 1) return s;
+      return {
+        layers: s.layers.filter((l) => l.id !== layerId),
+        columns: s.columns.map((c) => {
+          const nextClips = { ...c.clips };
+          delete nextClips[layerId];
+          return { ...c, clips: nextClips };
+        }),
+      };
+    });
+    get().syncOutputsNow();
+  },
+
+  updateLayer: (layerId, patch) => {
+    set((s) => ({
+      layers: s.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l)),
+    }));
+    get().syncOutputsNow();
+  },
+
+  resetLayerCornerPin: (layerId) => {
+    get().updateLayer(layerId, { cornerPin: structuredClone(DEFAULT_CORNER_PIN) });
+  },
+
+  addColumn: (name) => {
+    const palette = ["#0ea5e9", "#8b5cf6", "#ec4899", "#10b981", "#f59e0b", "#6366f1"];
+    set((s) => {
+      const num = s.columns.length + 1;
+      const newCol: CueColumn = {
+        id: uid("col"),
+        number: String(num).padStart(2, "0"),
+        name: name || `Cue ${num}`,
+        color: palette[(num - 1) % palette.length],
+        transition: "fade",
+        transitionDuration: 0.8,
+        autoFollow: false,
+        autoFollowDelay: 0,
+        notes: "",
+        clips: {},
+      };
+      return { columns: [...s.columns, newCol] };
+    });
+    get().syncOutputsNow();
+  },
+
+  duplicateColumn: (columnId) => {
+    set((s) => {
+      const src = s.columns.find((c) => c.id === columnId);
+      if (!src) return s;
+      const copyClips: Record<string, ClipItem> = {};
+      for (const [lid, clip] of Object.entries(src.clips)) {
+        copyClips[lid] = { ...structuredClone(clip), id: uid("clip") };
+      }
+      const nextCols = [...s.columns];
+      const idx = nextCols.findIndex((c) => c.id === columnId);
+      const dup: CueColumn = {
+        ...structuredClone(src),
+        id: uid("col"),
+        name: `${src.name} (Copy)`,
+        clips: copyClips,
+      };
+      nextCols.splice(idx + 1, 0, dup);
+      return {
+        columns: nextCols.map((c, i) => ({ ...c, number: String(i + 1).padStart(2, "0") })),
+      };
+    });
+    get().syncOutputsNow();
+  },
+
+  removeColumn: (columnId) => {
+    set((s) => {
+      if (s.columns.length <= 1) return s;
+      const remaining = s.columns
+        .filter((c) => c.id !== columnId)
+        .map((c, i) => ({ ...c, number: String(i + 1).padStart(2, "0") }));
+      return {
+        columns: remaining,
+        activeColumnId:
+          s.activeColumnId === columnId ? remaining[0].id : s.activeColumnId,
+      };
+    });
+    get().syncOutputsNow();
+  },
+
+  updateColumn: (columnId, patch) => {
+    set((s) => ({
+      columns: s.columns.map((c) => (c.id === columnId ? { ...c, ...patch } : c)),
+    }));
+    get().syncOutputsNow();
+  },
+
+  setClip: (columnId, layerId, clip) => {
+    set((s) => ({
+      columns: s.columns.map((c) => {
+        if (c.id !== columnId) return c;
+        const nextClips = { ...c.clips };
+        if (!clip) {
+          delete nextClips[layerId];
+        } else {
+          nextClips[layerId] = clip;
+        }
+        return { ...c, clips: nextClips };
+      }),
+    }));
+    get().syncOutputsNow();
+  },
+
+  updateClip: (columnId, layerId, patch) => {
+    set((s) => ({
+      columns: s.columns.map((c) => {
+        if (c.id !== columnId) return c;
+        const existing = c.clips[layerId];
+        if (!existing) return c;
+        return {
+          ...c,
+          clips: {
+            ...c.clips,
+            [layerId]: { ...existing, ...patch },
+          },
+        };
+      }),
+    }));
+    get().syncOutputsNow();
+  },
+
+  assignPatternClip: (columnId, layerId, pattern, name) => {
+    get().setClip(
+      columnId,
+      layerId,
+      makeClip({ name, kind: "pattern", pattern, duration: 60 })
+    );
+    set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  assignCameraClip: (columnId, layerId) => {
+    get().setClip(
+      columnId,
+      layerId,
+      makeClip({ name: "Live Camera / Capture", kind: "camera", duration: 0 })
+    );
+    set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  assignSolidClip: (columnId, layerId, color) => {
+    get().setClip(
+      columnId,
+      layerId,
+      makeClip({ name: `Solid ${color}`, kind: "solid", solidColor: color, duration: 30 })
+    );
+    set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  assignMediaClip: (columnId, layerId, media) => {
+    get().setClip(
+      columnId,
+      layerId,
+      makeClip({
+        name: media.name,
+        kind: media.kind,
+        src: media.src,
+        filePath: media.filePath,
+        duration: media.kind === "image" ? 30 : 0,
+      })
+    );
+    set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  refreshMonitors: async () => {
+    try {
+      const monitors = await listMonitors();
+      set({ monitors });
+    } catch {
+      // Ignore if monitor enumeration fails
+    }
+  },
+
+  refreshSystemCapabilities: async () => {
+    try {
+      const [videoIo, mediaEngine] = await Promise.all([
+        getVideoIoCapabilities(),
+        getMediaEngineStatus(),
+      ]);
+      set({ videoIo, mediaEngine });
+    } catch {
+      // Ignore in headless environments
+    }
+  },
+
+  addOutput: () => {
+    set((s) => {
+      const idx = s.outputs.length + 1;
+      const defaultMonIdx = Math.min(idx, Math.max(0, s.monitors.length - 1));
+      const next: OutputConfig = {
+        id: uid("out"),
+        name: `Output ${idx} • Display ${defaultMonIdx + 1}`,
+        monitorIndex: defaultMonIdx,
+        enabled: false,
+        fullscreen: true,
+        alwaysOnTop: true,
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        slice: structuredClone(DEFAULT_SLICE),
+        edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
+        showTestGrid: false,
+        identifyOverlay: false,
+        brightness: 1,
+      };
+      return { outputs: [...s.outputs, next] };
+    });
+  },
+
+  removeOutput: async (outputId) => {
+    await closeOutputWindow(outputId);
+    set((s) => {
+      const next = s.outputs.filter((o) => o.id !== outputId);
+      return {
+        outputs: next,
+        outputActiveCount: next.filter((o) => o.enabled).length,
+      };
+    });
+  },
+
+  updateOutput: (outputId, patch) => {
+    set((s) => ({
+      outputs: s.outputs.map((o) => (o.id === outputId ? { ...o, ...patch } : o)),
+    }));
+    get().syncOutputsNow();
+  },
+
+  resetOutputCornerPin: (outputId) => {
+    get().updateOutput(outputId, { cornerPin: structuredClone(DEFAULT_CORNER_PIN) });
+  },
+
+  applyOutputSlicePreset: (outputId, preset) => {
+    if (preset === "full") {
+      get().updateOutput(outputId, {
+        slice: { x: 0, y: 0, w: 1, h: 1 },
+        edgeBlend: { left: 0, right: 0, top: 0, bottom: 0, gamma: 2.2 },
+      });
+    } else if (preset === "leftHalf") {
+      get().updateOutput(outputId, {
+        slice: { x: 0, y: 0, w: 0.55, h: 1 },
+        edgeBlend: { left: 0, right: 0.15, top: 0, bottom: 0, gamma: 2.2 },
+      });
+    } else if (preset === "rightHalf") {
+      get().updateOutput(outputId, {
+        slice: { x: 0.45, y: 0, w: 0.55, h: 1 },
+        edgeBlend: { left: 0.15, right: 0, top: 0, bottom: 0, gamma: 2.2 },
+      });
+    }
+  },
+
+  toggleOutputLive: async (outputId) => {
+    const state = get();
+    const out = state.outputs.find((o) => o.id === outputId);
+    if (!out) return;
+
+    if (out.enabled) {
+      await closeOutputWindow(outputId);
+      set((s) => {
+        const outputs = s.outputs.map((o) =>
+          o.id === outputId ? { ...o, enabled: false } : o
+        );
+        return {
+          outputs,
+          outputActiveCount: outputs.filter((o) => o.enabled).length,
+        };
+      });
+    } else {
+      await openOutputWindow({
+        outputId: out.id,
+        monitorIndex: out.monitorIndex,
+        fullscreen: out.fullscreen,
+        alwaysOnTop: out.alwaysOnTop,
+        title: `Free-Playback — ${out.name}`,
+      });
+      set((s) => {
+        const outputs = s.outputs.map((o) =>
+          o.id === outputId ? { ...o, enabled: true } : o
+        );
+        return {
+          outputs,
+          outputActiveCount: outputs.filter((o) => o.enabled).length,
+        };
+      });
+      // Give the new output window a moment to mount, then push full state
+      setTimeout(() => get().syncOutputsNow(), 400);
+      setTimeout(() => get().syncOutputsNow(), 1100);
+    }
+  },
+
+  toggleAllOutputs: async () => {
+    const state = get();
+    const anyLive = state.outputs.some((o) => o.enabled);
+    if (anyLive) {
+      await closeAllOutputs();
+      set((s) => ({
+        outputs: s.outputs.map((o) => ({ ...o, enabled: false })),
+        outputActiveCount: 0,
+      }));
+    } else {
+      for (const out of state.outputs) {
+        await get().toggleOutputLive(out.id);
+      }
+    }
+  },
+
+  flashIdentifyOutputs: () => {
+    set((s) => ({
+      outputs: s.outputs.map((o) => ({ ...o, identifyOverlay: true })),
+    }));
+    get().syncOutputsNow();
+    setTimeout(() => {
+      set((s) => ({
+        outputs: s.outputs.map((o) => ({ ...o, identifyOverlay: false })),
+      }));
+      get().syncOutputsNow();
+    }, 3000);
+  },
+
+  setOscPortInput: (oscPortInput) => set({ oscPortInput }),
+
+  toggleOscServer: async () => {
+    const { oscStatus, oscPortInput } = get();
+    if (oscStatus.running) {
+      const next = await stopOscServer();
+      set({ oscStatus: next });
+    } else {
+      const next = await startOscServer(oscPortInput);
+      set({ oscStatus: next });
+    }
+  },
+
+  handleOscCommand: (address, args) => {
+    const state = get();
+    const logLine = `${new Date().toLocaleTimeString()}  ${address} ${JSON.stringify(args)}`;
+    set((s) => ({
+      oscLog: [logLine, ...s.oscLog].slice(0, 25),
+      oscStatus: { ...s.oscStatus, lastMessage: address },
+    }));
+
+    const norm = address.toLowerCase();
+    if (norm === "/cue/go" || norm === "/cue/next") {
+      state.goNext();
+    } else if (norm === "/cue/prev" || norm === "/cue/previous") {
+      state.goPrev();
+    } else if (norm.startsWith("/cue/column/")) {
+      const num = parseInt(norm.replace("/cue/column/", ""), 10);
+      if (!Number.isNaN(num) && num >= 1 && num <= state.columns.length) {
+        state.triggerColumn(state.columns[num - 1].id);
+      }
+    } else if (norm === "/transport/play") {
+      if (!state.isPlaying) state.togglePlay();
+    } else if (norm === "/transport/pause") {
+      if (state.isPlaying) state.togglePlay();
+    } else if (norm === "/transport/stop") {
+      state.stopPlayback();
+    } else if (norm === "/master/blackout") {
+      const val = args[0];
+      if (typeof val === "number") {
+        set({ blackout: val > 0.5 });
+        state.syncOutputsNow();
+      } else {
+        state.toggleBlackout();
+      }
+    } else if (norm === "/master/opacity" && typeof args[0] === "number") {
+      state.setMasterOpacity(args[0]);
+    }
+  },
+
+  setArtNetUniverseInput: (artNetUniverseInput) => set({ artNetUniverseInput }),
+  setArtNetAddressInput: (artNetAddressInput) =>
+    set({ artNetAddressInput: Math.max(1, Math.min(505, artNetAddressInput)) }),
+
+  toggleArtNetServer: async () => {
+    const { artNetStatus, artNetUniverseInput, artNetAddressInput } = get();
+    if (artNetStatus.running) {
+      const next = await stopArtNetServer();
+      set({ artNetStatus: next });
+    } else {
+      const next = await startArtNetServer({
+        port: 6454,
+        universe: artNetUniverseInput,
+        startAddress: artNetAddressInput,
+      });
+      set({ artNetStatus: next });
+    }
+  },
+
+  handleArtNetDmx: (channels, sender) => {
+    const state = get();
+    set((s) => ({
+      artNetStatus: {
+        ...s.artNetStatus,
+        packetsReceived: s.artNetStatus.packetsReceived + 1,
+        lastSender: sender,
+        dmxPreview: channels,
+      },
+    }));
+
+    if (channels.length < 8) return;
+    // 8-Channel Free-Playback DMX Personality:
+    // Ch1: Master Opacity, Ch2: Blackout, Ch3: Cue Column #, Ch4: Transport,
+    // Ch5..7: Layer 1..3 Opacity, Ch8: Freeze
+    const masterVal = channels[0] / 255;
+    const blackoutVal = channels[1] > 127;
+    const cueNum = channels[2];
+    const freezeVal = channels[7] > 127;
+
+    if (Math.abs(state.masterOpacity - masterVal) > 0.01) {
+      set({ masterOpacity: masterVal });
+    }
+    if (state.blackout !== blackoutVal) {
+      set({ blackout: blackoutVal });
+    }
+    if (state.freeze !== freezeVal) {
+      set({ freeze: freezeVal });
+    }
+    if (cueNum >= 1 && cueNum <= state.columns.length && cueNum !== state.lastDmxCueChannel) {
+      set({ lastDmxCueChannel: cueNum });
+      state.triggerColumn(state.columns[cueNum - 1].id);
+    }
+
+    // Update first 3 layers' opacities if changed
+    const nextLayers = state.layers.map((l, idx) => {
+      if (idx > 2) return l;
+      const targetOp = channels[4 + idx] / 255;
+      return Math.abs(l.opacity - targetOp) > 0.01 ? { ...l, opacity: targetOp } : l;
+    });
+    set({ layers: nextLayers });
+    get().syncOutputsNow();
+  },
+
+  sendTestArtNetPacket: async (targetIp) => {
+    const { artNetUniverseInput, masterOpacity, blackout } = get();
+    const channels = new Array(16).fill(0);
+    channels[0] = Math.round(masterOpacity * 255);
+    channels[1] = blackout ? 255 : 0;
+    await sendArtNetDmx(targetIp || "127.0.0.1", artNetUniverseInput, channels);
+  },
+
+  exportShowData: () => {
+    const s = get();
+    return {
+      version: "0.1.0",
+      name: s.showName,
+      layers: s.layers,
+      columns: s.columns,
+      outputs: s.outputs.map((o) => ({ ...o, enabled: false, identifyOverlay: false })),
+    };
+  },
+
+  importShowData: (data) => {
+    if (!data || !Array.isArray(data.layers) || !Array.isArray(data.columns)) return;
+    set({
+      showName: data.name || "Imported Show",
+      layers: data.layers,
+      columns: data.columns,
+      outputs: Array.isArray(data.outputs) && data.outputs.length > 0 ? data.outputs : initial.outputs,
+      activeColumnId: data.columns[0]?.id || "",
+      previousColumnId: null,
+    });
+    get().syncOutputsNow();
+  },
+
+  syncOutputsNow: () => {
+    const s = get();
+    const payload = {
+      layers: s.layers,
+      columns: s.columns,
+      activeColumnId: s.activeColumnId,
+      previousColumnId: s.previousColumnId,
+      isPlaying: s.isPlaying,
+      masterOpacity: s.masterOpacity,
+      blackout: s.blackout,
+      freeze: s.freeze,
+      outputs: s.outputs,
+      cueStartTimeMs: s.cueStartTimeMs,
+    };
+    outputChannel?.postMessage(payload);
+    broadcastOutputState(payload).catch(() => {});
+  },
+}));

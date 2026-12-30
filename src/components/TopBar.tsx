@@ -1,0 +1,263 @@
+import React from "react";
+import {
+  Play,
+  Pause,
+  Square,
+  SkipBack,
+  SkipForward,
+  Monitor,
+  Snowflake,
+  EyeOff,
+  Save,
+  FolderOpen,
+  LayoutGrid,
+  ListVideo,
+  Tv2,
+  Radio,
+} from "lucide-react";
+import { useShowStore } from "../store/useShowStore";
+import { formatTimecode } from "../engine/MediaPool";
+import { loadShowFromDisk, saveShowToDisk } from "../lib/tauriBridge";
+
+export const TopBar: React.FC = () => {
+  const showName = useShowStore((s) => s.showName);
+  const setShowName = useShowStore((s) => s.setShowName);
+  const activeTab = useShowStore((s) => s.activeTab);
+  const setActiveTab = useShowStore((s) => s.setActiveTab);
+
+  const isPlaying = useShowStore((s) => s.isPlaying);
+  const cueElapsedSec = useShowStore((s) => s.cueElapsedSec);
+  const masterOpacity = useShowStore((s) => s.masterOpacity);
+  const blackout = useShowStore((s) => s.blackout);
+  const freeze = useShowStore((s) => s.freeze);
+  const outputActiveCount = useShowStore((s) => s.outputActiveCount);
+  const oscRunning = useShowStore((s) => s.oscStatus.running);
+
+  const togglePlay = useShowStore((s) => s.togglePlay);
+  const stopPlayback = useShowStore((s) => s.stopPlayback);
+  const goPrev = useShowStore((s) => s.goPrev);
+  const goNext = useShowStore((s) => s.goNext);
+  const setMasterOpacity = useShowStore((s) => s.setMasterOpacity);
+  const toggleBlackout = useShowStore((s) => s.toggleBlackout);
+  const toggleFreeze = useShowStore((s) => s.toggleFreeze);
+  const toggleAllOutputs = useShowStore((s) => s.toggleAllOutputs);
+  const exportShowData = useShowStore((s) => s.exportShowData);
+  const importShowData = useShowStore((s) => s.importShowData);
+
+  const handleSave = async () => {
+    const data = exportShowData();
+    await saveShowToDisk(JSON.stringify(data, null, 2), showName.replace(/\s+/g, "_"));
+  };
+
+  const handleLoad = async () => {
+    const raw = await loadShowFromDisk();
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      importShowData(parsed);
+    } catch {
+      alert("Invalid Free-Playback show file.");
+    }
+  };
+
+  return (
+    <header className="h-14 shrink-0 bg-[#12161f] border-b border-[#232a3b] px-3 flex items-center justify-between gap-2 select-none overflow-x-auto">
+      {/* Left: Brand & Show File */}
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-7 h-7 rounded bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center shadow shadow-cyan-500/30">
+            <Play className="w-3.5 h-3.5 text-[#06131a] fill-[#06131a] ml-0.5" />
+          </div>
+          <div className="leading-none hidden sm:block">
+            <div className="text-[11px] font-bold tracking-[0.12em] text-cyan-400 whitespace-nowrap">
+              FREE-PLAYBACK
+            </div>
+            <div className="text-[9px] text-slate-400 tracking-wider uppercase whitespace-nowrap">
+              Media Server v0.1
+            </div>
+          </div>
+        </div>
+
+        <div className="h-6 w-px bg-[#232a3b] shrink-0" />
+
+        <input
+          type="text"
+          value={showName}
+          onChange={(e) => setShowName(e.target.value)}
+          className="bg-[#0d1017] border border-[#232a3b] focus:border-cyan-500/60 rounded px-2 py-1 text-xs font-medium text-slate-200 w-28 xl:w-40 outline-none shrink-0"
+          title="Show Name"
+        />
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={handleLoad}
+            className="p-1.5 rounded bg-[#1a2030] hover:bg-[#232b40] text-slate-300 transition shrink-0"
+            title="Open Show File (.fpb.json)"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={handleSave}
+            className="p-1.5 rounded bg-[#1a2030] hover:bg-[#232b40] text-slate-300 transition shrink-0"
+            title="Save Show File (.fpb.json)"
+          >
+            <Save className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Center: Workspace Mode Tabs */}
+      <nav className="flex items-center bg-[#0b0e14] p-0.5 rounded-md border border-[#232a3b] shrink-0">
+        <button
+          onClick={() => setActiveTab("dashboard")}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
+            activeTab === "dashboard"
+              ? "bg-[#1e2638] text-cyan-300 shadow-sm"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+          Dashboard
+        </button>
+        <button
+          onClick={() => setActiveTab("cuelist")}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
+            activeTab === "cuelist"
+              ? "bg-[#1e2638] text-cyan-300 shadow-sm"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          <ListVideo className="w-3.5 h-3.5 shrink-0" />
+          Cue List
+        </button>
+        <button
+          onClick={() => setActiveTab("outputs")}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
+            activeTab === "outputs"
+              ? "bg-[#1e2638] text-cyan-300 shadow-sm"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          <Tv2 className="w-3.5 h-3.5 shrink-0" />
+          Outputs & OSC
+          {oscRunning && (
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          )}
+        </button>
+      </nav>
+
+      {/* Right: Transport, Timecode, Master & Output Live */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        {/* Transport Cluster */}
+        <div className="flex items-center gap-1 bg-[#0b0e14] p-1 rounded border border-[#232a3b]">
+          <button
+            onClick={goPrev}
+            className="p-1.5 rounded hover:bg-[#1e2638] text-slate-300 transition"
+            title="Previous Cue (Left Arrow)"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={togglePlay}
+            className={`p-1.5 rounded transition ${
+              isPlaying
+                ? "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                : "hover:bg-[#1e2638] text-slate-300"
+            }`}
+            title="Play / Pause (P)"
+          >
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            onClick={stopPlayback}
+            className="p-1.5 rounded hover:bg-[#1e2638] text-slate-300 transition"
+            title="Stop"
+          >
+            <Square className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={goNext}
+            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#04150e] font-bold text-xs flex items-center gap-1 shadow shadow-emerald-500/25 transition active:scale-95"
+            title="Trigger Next Cue (Spacebar)"
+          >
+            GO
+            <SkipForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Timecode Display */}
+        <div className="hidden lg:flex flex-col items-end bg-[#080a0f] border border-[#232a3b] rounded px-2.5 py-0.5 font-mono">
+          <span className="text-[9px] text-slate-500 leading-none uppercase tracking-wider">
+            SMPTE TC
+          </span>
+          <span className="text-sm font-bold text-cyan-300 tracking-wider leading-tight">
+            {formatTimecode(cueElapsedSec, 30)}
+          </span>
+        </div>
+
+        {/* Master Opacity */}
+        <div className="hidden xl:flex items-center gap-1.5 bg-[#0b0e14] border border-[#232a3b] rounded px-2 py-1">
+          <span className="text-[10px] font-semibold text-slate-400 uppercase">MST</span>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={masterOpacity}
+            onChange={(e) => setMasterOpacity(parseFloat(e.target.value))}
+            className="pro-fader w-16"
+            title={`Master Opacity: ${Math.round(masterOpacity * 100)}%`}
+          />
+          <span className="text-[10px] font-mono text-slate-300 w-7 text-right">
+            {Math.round(masterOpacity * 100)}%
+          </span>
+        </div>
+
+        {/* Freeze & Blackout */}
+        <button
+          onClick={toggleFreeze}
+          className={`px-2 py-1.5 rounded text-[11px] font-bold border transition flex items-center gap-1 ${
+            freeze
+              ? "bg-sky-500/25 border-sky-400 text-sky-200"
+              : "bg-[#1a2030] border-[#263044] text-slate-300 hover:bg-[#232b40]"
+          }`}
+          title="Freeze Output Frame (F)"
+        >
+          <Snowflake className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">FREEZE</span>
+        </button>
+
+        <button
+          onClick={toggleBlackout}
+          className={`px-2.5 py-1.5 rounded text-[11px] font-bold border transition flex items-center gap-1 ${
+            blackout
+              ? "bg-rose-600 border-rose-400 text-white shadow shadow-rose-600/40 animate-pulse"
+              : "bg-[#1a2030] border-[#263044] text-slate-300 hover:bg-[#232b40]"
+          }`}
+          title="Fade To Black / Blackout (B)"
+        >
+          <EyeOff className="w-3.5 h-3.5" />
+          <span>FTB</span>
+        </button>
+
+        {/* Master Output Fullscreen Button */}
+        <button
+          onClick={toggleAllOutputs}
+          className={`px-3 py-1.5 rounded text-xs font-bold border transition flex items-center gap-1.5 ${
+            outputActiveCount > 0
+              ? "bg-red-600 hover:bg-red-500 border-red-400 text-white shadow shadow-red-600/40"
+              : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/50 text-cyan-300"
+          }`}
+          title="Toggle Fullscreen Multi-Display Output"
+        >
+          {outputActiveCount > 0 ? (
+            <Radio className="w-3.5 h-3.5 animate-pulse" />
+          ) : (
+            <Monitor className="w-3.5 h-3.5" />
+          )}
+          <span>{outputActiveCount > 0 ? `LIVE (${outputActiveCount})` : "OUTPUT"}</span>
+        </button>
+      </div>
+    </header>
+  );
+};

@@ -1,0 +1,454 @@
+import React, { useState } from "react";
+import {
+  Plus,
+  Trash2,
+  Copy,
+  Film,
+  Image as ImageIcon,
+  Camera,
+  Sparkles,
+  Square,
+  Play,
+  VolumeX,
+  Layers,
+} from "lucide-react";
+import { useShowStore } from "../store/useShowStore";
+import { openMediaFileDialog } from "../lib/tauriBridge";
+import type { BlendMode, ClipItem, TestPatternType } from "../types/show";
+
+const BLEND_MODES: BlendMode[] = ["normal", "add", "screen", "multiply", "overlay"];
+
+const PATTERN_PRESETS: { pattern: TestPatternType; label: string }[] = [
+  { pattern: "gradient", label: "Aurora Stage Wash" },
+  { pattern: "pulse", label: "Stinger Pulse" },
+  { pattern: "smpte", label: "SMPTE Color Bars" },
+  { pattern: "alignment", label: "Alignment Grid" },
+  { pattern: "timecode", label: "Timecode Burn-In" },
+];
+
+export const DashboardGrid: React.FC = () => {
+  const layers = useShowStore((s) => s.layers);
+  const columns = useShowStore((s) => s.columns);
+  const activeColumnId = useShowStore((s) => s.activeColumnId);
+  const selection = useShowStore((s) => s.selection);
+
+  const triggerColumn = useShowStore((s) => s.triggerColumn);
+  const setSelection = useShowStore((s) => s.setSelection);
+  const addLayer = useShowStore((s) => s.addLayer);
+  const removeLayer = useShowStore((s) => s.removeLayer);
+  const updateLayer = useShowStore((s) => s.updateLayer);
+  const addColumn = useShowStore((s) => s.addColumn);
+  const duplicateColumn = useShowStore((s) => s.duplicateColumn);
+  const removeColumn = useShowStore((s) => s.removeColumn);
+  const setClip = useShowStore((s) => s.setClip);
+  const assignMediaClip = useShowStore((s) => s.assignMediaClip);
+  const assignPatternClip = useShowStore((s) => s.assignPatternClip);
+  const assignCameraClip = useShowStore((s) => s.assignCameraClip);
+  const assignSolidClip = useShowStore((s) => s.assignSolidClip);
+
+  const [pickerCell, setPickerCell] = useState<{ columnId: string; layerId: string } | null>(null);
+
+  const handleLoadLocalFile = async (columnId: string, layerId: string) => {
+    setPickerCell(null);
+    const media = await openMediaFileDialog();
+    if (media) {
+      assignMediaClip(columnId, layerId, media);
+    }
+  };
+
+  const handleDropFile = (e: React.DragEvent, columnId: string, layerId: string) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    const isImage = file.type.startsWith("image/");
+    const isVideo = file.type.startsWith("video/");
+    if (!isImage && !isVideo) return;
+    const url = URL.createObjectURL(file);
+    assignMediaClip(columnId, layerId, {
+      name: file.name,
+      src: url,
+      kind: isImage ? "image" : "video",
+    });
+  };
+
+  const renderClipBadge = (clip: ClipItem) => {
+    if (clip.kind === "video") return <Film className="w-3 h-3 text-cyan-400 shrink-0" />;
+    if (clip.kind === "image") return <ImageIcon className="w-3 h-3 text-purple-400 shrink-0" />;
+    if (clip.kind === "camera") return <Camera className="w-3 h-3 text-rose-400 shrink-0" />;
+    if (clip.kind === "solid") return <Square className="w-3 h-3 text-slate-400 shrink-0" />;
+    return <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />;
+  };
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 bg-[#0d1017] overflow-hidden">
+      {/* Toolbar */}
+      <div className="h-9 px-3 bg-[#121620] border-b border-[#212838] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 text-xs text-slate-300 font-medium">
+          <Layers className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Column Dashboard</span>
+          <span className="text-[11px] text-slate-500">
+            • Drag & drop MP4/MOV/PNG onto any cell, or click column header to GO
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={addLayer}
+            className="px-2.5 py-1 rounded bg-[#1b2233] hover:bg-[#252f47] text-[11px] font-medium text-slate-200 flex items-center gap-1 transition"
+          >
+            <Plus className="w-3 h-3 text-cyan-400" />
+            Add Layer
+          </button>
+          <button
+            onClick={() => addColumn()}
+            className="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-300 flex items-center gap-1 transition"
+          >
+            <Plus className="w-3 h-3" />
+            Add Cue Column
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Matrix */}
+      <div className="flex-1 overflow-auto relative">
+        <table className="border-collapse w-max min-w-full">
+          <thead>
+            <tr className="bg-[#11151f] sticky top-0 z-20">
+              {/* Top-Left Layer Header */}
+              <th className="sticky left-0 z-30 w-60 min-w-60 bg-[#11151f] border-b border-r border-[#232a3b] px-3 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Layers ({layers.length})
+              </th>
+
+              {/* Column Headers */}
+              {columns.map((col) => {
+                const isActive = col.id === activeColumnId;
+                const isSelected =
+                  selection?.type === "column" && selection.columnId === col.id;
+                return (
+                  <th
+                    key={col.id}
+                    className={`w-44 min-w-44 border-b border-r border-[#232a3b] p-0 align-top transition ${
+                      isActive
+                        ? "bg-emerald-500/15"
+                        : isSelected
+                        ? "bg-[#1a2233]"
+                        : "bg-[#11151f] hover:bg-[#171c29]"
+                    }`}
+                  >
+                    <div
+                      className="h-1 w-full"
+                      style={{ backgroundColor: isActive ? "#10b981" : col.color }}
+                    />
+                    <div className="p-2 flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <button
+                          onClick={() => {
+                            triggerColumn(col.id);
+                            setSelection({ type: "column", columnId: col.id });
+                          }}
+                          className="flex items-center gap-1.5 text-left min-w-0 group flex-1"
+                          title="Click to Trigger Column Live"
+                        >
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                              isActive
+                                ? "bg-emerald-500 text-[#03140c]"
+                                : "bg-[#1f2738] text-slate-300 group-hover:bg-cyan-500 group-hover:text-black"
+                            }`}
+                          >
+                            {col.number}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-100 truncate">
+                            {col.name}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            onClick={() => duplicateColumn(col.id)}
+                            className="p-1 rounded hover:bg-[#252e42] text-slate-400 hover:text-slate-200"
+                            title="Duplicate Column"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                          {columns.length > 1 && (
+                            <button
+                              onClick={() => removeColumn(col.id)}
+                              className="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                              title="Delete Column"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span className="uppercase">
+                          {col.transition} {col.transitionDuration.toFixed(1)}s
+                        </span>
+                        {isActive && (
+                          <span className="text-emerald-400 font-bold flex items-center gap-0.5">
+                            <Play className="w-2.5 h-2.5 fill-emerald-400" />
+                            LIVE
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+
+          <tbody>
+            {layers.map((layer) => {
+              const isLayerSelected =
+                selection?.type === "layer" && selection.layerId === layer.id;
+
+              return (
+                <tr key={layer.id} className="group">
+                  {/* Sticky Layer Controls */}
+                  <td
+                    onClick={() => setSelection({ type: "layer", layerId: layer.id })}
+                    className={`sticky left-0 z-10 border-b border-r border-[#232a3b] p-2.5 cursor-pointer transition ${
+                      isLayerSelected
+                        ? "bg-[#192133]"
+                        : "bg-[#10141d] hover:bg-[#151a26]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: layer.color }}
+                        />
+                        <span className="text-xs font-semibold text-slate-200 truncate">
+                          {layer.name}
+                        </span>
+                      </div>
+                      {layers.length > 1 && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeLayer(layer.id);
+                          }}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition"
+                          title="Remove Layer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateLayer(layer.id, { muted: !layer.muted });
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
+                          layer.muted
+                            ? "bg-rose-500/30 text-rose-200 border border-rose-500/50"
+                            : "bg-[#1c2333] text-slate-400 hover:text-slate-200"
+                        }`}
+                        title="Mute Layer"
+                      >
+                        M
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateLayer(layer.id, { solo: !layer.solo });
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition ${
+                          layer.solo
+                            ? "bg-amber-500/30 text-amber-200 border border-amber-500/50"
+                            : "bg-[#1c2333] text-slate-400 hover:text-slate-200"
+                        }`}
+                        title="Solo Layer"
+                      >
+                        S
+                      </button>
+                      <select
+                        value={layer.blendMode}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateLayer(layer.id, {
+                            blendMode: e.target.value as BlendMode,
+                          })
+                        }
+                        className="flex-1 bg-[#181f2e] border border-[#273147] rounded px-1.5 py-0.5 text-[10px] text-slate-200 uppercase outline-none"
+                      >
+                        {BLEND_MODES.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={layer.opacity}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateLayer(layer.id, {
+                            opacity: parseFloat(e.target.value),
+                          })
+                        }
+                        className="pro-fader flex-1"
+                      />
+                      <span className="text-[10px] font-mono text-slate-400 w-7 text-right">
+                        {Math.round(layer.opacity * 100)}%
+                      </span>
+                    </div>
+                  </td>
+
+                  {/* Clip Cells */}
+                  {columns.map((col) => {
+                    const clip = col.clips[layer.id];
+                    const isColActive = col.id === activeColumnId;
+                    const isCellSelected =
+                      selection?.type === "clip" &&
+                      selection.columnId === col.id &&
+                      selection.layerId === layer.id;
+
+                    return (
+                      <td
+                        key={`${col.id}-${layer.id}`}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => handleDropFile(e, col.id, layer.id)}
+                        className={`border-b border-r border-[#232a3b] p-1.5 align-top relative ${
+                          isColActive ? "bg-emerald-500/[0.04]" : ""
+                        }`}
+                      >
+                        {clip ? (
+                          <div
+                            onClick={() =>
+                              setSelection({
+                                type: "clip",
+                                columnId: col.id,
+                                layerId: layer.id,
+                              })
+                            }
+                            onDoubleClick={() => triggerColumn(col.id)}
+                            className={`h-20 rounded-md p-2 flex flex-col justify-between cursor-pointer border transition ${
+                              isCellSelected
+                                ? "bg-[#1c263b] border-cyan-400 shadow shadow-cyan-500/20"
+                                : isColActive
+                                ? "bg-[#142321] border-emerald-500/50 hover:border-emerald-400"
+                                : "bg-[#151a26] border-[#252e42] hover:border-slate-500"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {renderClipBadge(clip)}
+                                <span className="text-[11px] font-semibold text-slate-100 truncate">
+                                  {clip.name}
+                                </span>
+                              </div>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setClip(col.id, layer.id, null);
+                                }}
+                                className="p-0.5 rounded hover:bg-rose-500/20 text-slate-500 hover:text-rose-300"
+                                title="Clear Cell"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                              <span className="uppercase">{clip.kind}</span>
+                              <div className="flex items-center gap-1">
+                                {clip.volume === 0 && (
+                                  <VolumeX className="w-2.5 h-2.5 text-slate-500" />
+                                )}
+                                <span>{clip.loopMode === "loop" ? "LOOP" : "ONCE"}</span>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() =>
+                              setPickerCell(
+                                pickerCell?.columnId === col.id &&
+                                  pickerCell?.layerId === layer.id
+                                  ? null
+                                  : { columnId: col.id, layerId: layer.id }
+                              )
+                            }
+                            className="w-full h-20 rounded-md border border-dashed border-[#242c3e] hover:border-cyan-500/50 hover:bg-[#141a27] flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-cyan-300 transition"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span className="text-[10px]">Add Media</span>
+                          </button>
+                        )}
+
+                        {/* Quick Media Source Picker Popover */}
+                        {pickerCell?.columnId === col.id &&
+                          pickerCell?.layerId === layer.id && (
+                            <div className="absolute left-2 top-20 z-40 w-52 bg-[#161c2a] border border-[#303c56] rounded-md shadow-2xl p-1.5 text-xs">
+                              <button
+                                onClick={() => handleLoadLocalFile(col.id, layer.id)}
+                                className="w-full px-2 py-1.5 rounded hover:bg-cyan-500/20 text-left text-cyan-200 font-medium flex items-center gap-2"
+                              >
+                                <Film className="w-3.5 h-3.5" />
+                                Local Video / Image...
+                              </button>
+                              <button
+                                onClick={() => {
+                                  assignCameraClip(col.id, layer.id);
+                                  setPickerCell(null);
+                                }}
+                                className="w-full px-2 py-1.5 rounded hover:bg-[#222b40] text-left text-slate-200 flex items-center gap-2"
+                              >
+                                <Camera className="w-3.5 h-3.5 text-rose-400" />
+                                Live Camera / Capture
+                              </button>
+                              <div className="my-1 border-t border-[#263046]" />
+                              <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                                Generators & Patterns
+                              </div>
+                              {PATTERN_PRESETS.map((p) => (
+                                <button
+                                  key={p.pattern}
+                                  onClick={() => {
+                                    assignPatternClip(col.id, layer.id, p.pattern, p.label);
+                                    setPickerCell(null);
+                                  }}
+                                  className="w-full px-2 py-1 rounded hover:bg-[#222b40] text-left text-slate-300 flex items-center gap-2"
+                                >
+                                  <Sparkles className="w-3 h-3 text-emerald-400" />
+                                  {p.label}
+                                </button>
+                              ))}
+                              <button
+                                onClick={() => {
+                                  assignSolidClip(col.id, layer.id, "#000000");
+                                  setPickerCell(null);
+                                }}
+                                className="w-full px-2 py-1 rounded hover:bg-[#222b40] text-left text-slate-300 flex items-center gap-2"
+                              >
+                                <Square className="w-3 h-3 text-slate-400" />
+                                Solid Black
+                              </button>
+                            </div>
+                          )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};

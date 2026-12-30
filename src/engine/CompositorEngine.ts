@@ -1,0 +1,511 @@
+import type {
+  BlendMode,
+  CanvasSlice,
+  ClipColorGrade,
+  CornerPin,
+  EdgeBlend,
+  TransitionType,
+} from "../types/show";
+
+export interface RenderLayerInput {
+  id: string;
+  source: TexImageSource;
+  opacity: number;
+  blendMode: BlendMode;
+  cornerPin: CornerPin;
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+  rotation: number;
+  colorGrade: ClipColorGrade;
+}
+
+export interface CompositeFrameOptions {
+  layers: RenderLayerInput[];
+  masterOpacity: number;
+  blackout: boolean;
+  outputCornerPin?: CornerPin;
+  outputSlice?: CanvasSlice;
+  outputEdgeBlend?: EdgeBlend;
+  transitionType?: TransitionType;
+  transitionProgress?: number; // 0..1
+  showTestGrid?: boolean;
+  identifyText?: string | null;
+}
+
+const VERT_SRC = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUv;
+
+uniform mat3 uHomography;
+uniform vec2 uScale;
+uniform vec2 uOffset;
+uniform float uRotation;
+
+out vec2 vUv;
+
+void main() {
+  // Apply clip transform around center (0.5, 0.5)
+  vec2 centered = aPos - vec2(0.5);
+  float c = cos(uRotation);
+  float s = sin(uRotation);
+  vec2 rotated = vec2(centered.x * c - centered.y * s, centered.x * s + centered.y * c);
+  vec2 transformed = rotated * uScale + vec2(0.5) + uOffset;
+
+  // Apply 4-point perspective corner-pin homography in [0..1] space
+  vec3 warped = uHomography * vec3(transformed, 1.0);
+  vec2 norm = warped.xy / max(warped.z, 0.0001);
+
+  // Convert [0..1] top-left space to WebGL clip space [-1..1]
+  vec2 clipPos = vec2(norm.x * 2.0 - 1.0, 1.0 - norm.y * 2.0);
+  gl_Position = vec4(clipPos, 0.0, 1.0);
+  vUv = aUv;
+}
+`;
+
+const FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uTex;
+uniform float uOpacity;
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uWipeCutoff; // -1 = none, 0..1 = wipe progress
+uniform int uWipeDir;      // 0 = none, 1 = left, 2 = right
+uniform vec4 uSliceRect;   // (x, y, w, h) UV sub-region for multi-output canvas slicing
+uniform vec4 uEdgeBlend;   // (left, right, top, bottom) soft-edge feathering
+uniform float uEdgeGamma;  // soft-edge gamma curve (e.g. 2.2)
+
+void main() {
+  if (uWipeDir == 1 && vUv.x > uWipeCutoff) discard;
+  if (uWipeDir == 2 && vUv.x < (1.0 - uWipeCutoff)) discard;
+
+  // Sample cropped slice of the master canvas
+  vec2 slicedUv = vec2(
+    uSliceRect.x + vUv.x * uSliceRect.z,
+    uSliceRect.y + vUv.y * uSliceRect.w
+  );
+  vec4 color = texture(uTex, slicedUv);
+
+  // Brightness & Contrast
+  vec3 rgb = color.rgb + vec3(uBrightness);
+  rgb = (rgb - 0.5) * uContrast + 0.5;
+
+  // Saturation
+  float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+  rgb = mix(vec3(luma), rgb, uSaturation);
+
+  // Projector soft-edge blending feather (smooth gamma curve)
+  float edgeMask = 1.0;
+  if (uEdgeBlend.x > 0.001) edgeMask *= clamp(vUv.x / uEdgeBlend.x, 0.0, 1.0);
+  if (uEdgeBlend.y > 0.001) edgeMask *= clamp((1.0 - vUv.x) / uEdgeBlend.y, 0.0, 1.0);
+  if (uEdgeBlend.z > 0.001) edgeMask *= clamp(vUv.y / uEdgeBlend.z, 0.0, 1.0);
+  if (uEdgeBlend.w > 0.001) edgeMask *= clamp((1.0 - vUv.y) / uEdgeBlend.w, 0.0, 1.0);
+  edgeMask = pow(edgeMask, max(uEdgeGamma, 0.1));
+
+  rgb *= edgeMask;
+  fragColor = vec4(clamp(rgb, 0.0, 1.0), color.a * uOpacity);
+}
+`;
+
+/**
+ * Solves the 3x3 projective homography mapping the unit square
+ * (0,0)->tl, (1,0)->tr, (1,1)->br, (0,1)->bl.
+ * Returned in column-major order for WebGL mat3.
+ */
+export function computeCornerPinMatrix(pin: CornerPin): Float32Array {
+  const [x0, y0] = pin.tl;
+  const [x1, y1] = pin.tr;
+  const [x2, y2] = pin.br;
+  const [x3, y3] = pin.bl;
+
+  const dx1 = x1 - x2;
+  const dy1 = y1 - y2;
+  const dx2 = x3 - x2;
+  const dy2 = y3 - y2;
+  const sx = x0 - x1 + x2 - x3;
+  const sy = y0 - y1 + y2 - y3;
+
+  const det = dx1 * dy2 - dx2 * dy1;
+  if (Math.abs(det) < 1e-6) {
+    return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  }
+
+  const g = (sx * dy2 - dx2 * sy) / det;
+  const h = (dx1 * sy - sx * dy1) / det;
+
+  const a = x1 - x0 + g * x1;
+  const b = x3 - x0 + h * x3;
+  const c = x0;
+  const d = y1 - y0 + g * y1;
+  const e = y3 - y0 + h * y3;
+  const f = y0;
+
+  // Column-major 3x3 for GLSL
+  return new Float32Array([a, d, g, b, e, h, c, f, 1]);
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const shader = gl.createShader(type)!;
+  gl.shaderSource(shader, src);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error(`WebGL2 shader compile error: ${log}`);
+  }
+  return shader;
+}
+
+/**
+ * Hardware-accelerated WebGL2 multi-layer compositor with 4-point perspective
+ * corner-pin warping, blend modes, color grading, and graceful 2D fallback.
+ */
+export class CompositorEngine {
+  private canvas: HTMLCanvasElement;
+  private gl: WebGL2RenderingContext | null = null;
+  private ctx2d: CanvasRenderingContext2D | null = null;
+  private program: WebGLProgram | null = null;
+  private vao: WebGLVertexArrayObject | null = null;
+  private textures = new Map<string, WebGLTexture>();
+  private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private overlayCanvas: HTMLCanvasElement | null = null;
+  private overlayCtx: CanvasRenderingContext2D | null = null;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.initWebGL();
+  }
+
+  get backendName(): "WebGL2" | "Canvas2D" {
+    return this.gl ? "WebGL2" : "Canvas2D";
+  }
+
+  private initWebGL() {
+    try {
+      const gl = this.canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: true,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: false,
+      });
+      if (!gl) {
+        this.ctx2d = this.canvas.getContext("2d");
+        return;
+      }
+
+      const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+      const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+      const program = gl.createProgram()!;
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(program) || "Program link error");
+      }
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+
+      // Subdivided 8x8 quad mesh so perspective corner-pin interpolation is ultra-smooth
+      const grid = 8;
+      const verts: number[] = [];
+      for (let gy = 0; gy < grid; gy++) {
+        for (let gx = 0; gx < grid; gx++) {
+          const u0 = gx / grid;
+          const v0 = gy / grid;
+          const u1 = (gx + 1) / grid;
+          const v1 = (gy + 1) / grid;
+          // Two triangles per cell (pos.x, pos.y, uv.x, uv.y)
+          verts.push(
+            u0, v0, u0, v0,
+            u1, v0, u1, v0,
+            u0, v1, u0, v1,
+            u1, v0, u1, v0,
+            u1, v1, u1, v1,
+            u0, v1, u0, v1
+          );
+        }
+      }
+
+      const vao = gl.createVertexArray()!;
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+      gl.bindVertexArray(null);
+
+      this.gl = gl;
+      this.program = program;
+      this.vao = vao;
+
+      const names = [
+        "uHomography",
+        "uScale",
+        "uOffset",
+        "uRotation",
+        "uTex",
+        "uOpacity",
+        "uBrightness",
+        "uContrast",
+        "uSaturation",
+        "uWipeCutoff",
+        "uWipeDir",
+        "uSliceRect",
+        "uEdgeBlend",
+        "uEdgeGamma",
+      ];
+      for (const n of names) {
+        this.uniforms[n] = gl.getUniformLocation(program, n);
+      }
+    } catch {
+      this.gl = null;
+      this.ctx2d = this.canvas.getContext("2d");
+    }
+  }
+
+  private getOrCreateTexture(id: string): WebGLTexture {
+    const gl = this.gl!;
+    let tex = this.textures.get(id);
+    if (!tex) {
+      tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      this.textures.set(id, tex);
+    }
+    return tex;
+  }
+
+  private applyBlendMode(gl: WebGL2RenderingContext, mode: BlendMode) {
+    gl.enable(gl.BLEND);
+    switch (mode) {
+      case "add":
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        break;
+      case "multiply":
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+        break;
+      case "screen":
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.ONE_MINUS_DST_COLOR, gl.ONE);
+        break;
+      case "overlay":
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_COLOR);
+        break;
+      case "normal":
+      default:
+        gl.blendEquation(gl.FUNC_ADD);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        break;
+    }
+  }
+
+  render(opts: CompositeFrameOptions) {
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+
+    if (this.gl && this.program && this.vao) {
+      this.renderWebGL(opts, w, h);
+    } else if (this.ctx2d) {
+      this.renderFallback2D(opts, w, h);
+    }
+  }
+
+  private renderWebGL(opts: CompositeFrameOptions, w: number, h: number) {
+    const gl = this.gl!;
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const effectiveMaster = opts.blackout ? 0 : Math.max(0, Math.min(1, opts.masterOpacity));
+    if (effectiveMaster <= 0.001 && !opts.showTestGrid && !opts.identifyText) {
+      return;
+    }
+
+    gl.useProgram(this.program);
+    gl.bindVertexArray(this.vao);
+    gl.uniform1i(this.uniforms.uTex, 0);
+
+    const vertexCount = 8 * 8 * 6;
+    const wipeDir =
+      opts.transitionType === "wipeLeft"
+        ? 1
+        : opts.transitionType === "wipeRight"
+        ? 2
+        : 0;
+    const wipeCutoff = opts.transitionProgress ?? 1;
+
+    // Render layers bottom-to-top
+    for (const layer of opts.layers) {
+      const alpha = layer.opacity * effectiveMaster;
+      if (alpha <= 0.001) continue;
+
+      const tex = this.getOrCreateTexture(layer.id);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      try {
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          layer.source
+        );
+      } catch {
+        continue;
+      }
+
+      this.applyBlendMode(gl, layer.blendMode);
+
+      const homography = computeCornerPinMatrix(opts.outputCornerPin ?? layer.cornerPin);
+      const slice = opts.outputSlice ?? { x: 0, y: 0, w: 1, h: 1 };
+      const edge = opts.outputEdgeBlend ?? { left: 0, right: 0, top: 0, bottom: 0, gamma: 2.2 };
+
+      gl.uniformMatrix3fv(this.uniforms.uHomography, false, homography);
+      gl.uniform2f(this.uniforms.uScale, layer.scaleX, layer.scaleY);
+      gl.uniform2f(this.uniforms.uOffset, layer.offsetX, layer.offsetY);
+      gl.uniform1f(this.uniforms.uRotation, (layer.rotation * Math.PI) / 180);
+      gl.uniform1f(this.uniforms.uOpacity, alpha);
+      gl.uniform1f(this.uniforms.uBrightness, layer.colorGrade.brightness);
+      gl.uniform1f(this.uniforms.uContrast, layer.colorGrade.contrast);
+      gl.uniform1f(this.uniforms.uSaturation, layer.colorGrade.saturation);
+      gl.uniform1f(this.uniforms.uWipeCutoff, wipeCutoff);
+      gl.uniform1i(this.uniforms.uWipeDir, wipeDir);
+      gl.uniform4f(this.uniforms.uSliceRect, slice.x, slice.y, slice.w, slice.h);
+      gl.uniform4f(this.uniforms.uEdgeBlend, edge.left, edge.right, edge.top, edge.bottom);
+      gl.uniform1f(this.uniforms.uEdgeGamma, edge.gamma);
+
+      gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+    }
+
+    // Optional calibration grid or Display Identify overlay
+    if (opts.showTestGrid || opts.identifyText) {
+      const overlay = this.renderOverlayTexture(w, h, !!opts.showTestGrid, opts.identifyText || null);
+      const tex = this.getOrCreateTexture("__overlay__");
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overlay);
+      this.applyBlendMode(gl, "normal");
+      gl.uniformMatrix3fv(
+        this.uniforms.uHomography,
+        false,
+        computeCornerPinMatrix(opts.outputCornerPin ?? { tl: [0, 0], tr: [1, 0], br: [1, 1], bl: [0, 1] })
+      );
+      gl.uniform2f(this.uniforms.uScale, 1, 1);
+      gl.uniform2f(this.uniforms.uOffset, 0, 0);
+      gl.uniform1f(this.uniforms.uRotation, 0);
+      gl.uniform1f(this.uniforms.uOpacity, 1);
+      gl.uniform1f(this.uniforms.uBrightness, 0);
+      gl.uniform1f(this.uniforms.uContrast, 1);
+      gl.uniform1f(this.uniforms.uSaturation, 1);
+      gl.uniform1f(this.uniforms.uWipeCutoff, 1);
+      gl.uniform1i(this.uniforms.uWipeDir, 0);
+      gl.uniform4f(this.uniforms.uSliceRect, 0, 0, 1, 1);
+      gl.uniform4f(this.uniforms.uEdgeBlend, 0, 0, 0, 0);
+      gl.uniform1f(this.uniforms.uEdgeGamma, 1.0);
+      gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+    }
+
+    gl.bindVertexArray(null);
+  }
+
+  private renderOverlayTexture(
+    w: number,
+    h: number,
+    showGrid: boolean,
+    identifyText: string | null
+  ): HTMLCanvasElement {
+    if (!this.overlayCanvas) {
+      this.overlayCanvas = document.createElement("canvas");
+      this.overlayCtx = this.overlayCanvas.getContext("2d");
+    }
+    if (this.overlayCanvas.width !== w || this.overlayCanvas.height !== h) {
+      this.overlayCanvas.width = w;
+      this.overlayCanvas.height = h;
+    }
+    const ctx = this.overlayCtx!;
+    ctx.clearRect(0, 0, w, h);
+
+    if (showGrid) {
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.5)";
+      ctx.lineWidth = 2;
+      const cols = 8;
+      const rows = 6;
+      for (let i = 0; i <= cols; i++) {
+        const x = (i / cols) * w;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let j = 0; j <= rows; j++) {
+        const y = (j / rows) * h;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+    }
+
+    if (identifyText) {
+      ctx.fillStyle = "rgba(6, 182, 212, 0.9)";
+      ctx.fillRect(w * 0.15, h * 0.35, w * 0.7, h * 0.3);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 6;
+      ctx.strokeRect(w * 0.15, h * 0.35, w * 0.7, h * 0.3);
+      ctx.fillStyle = "#041016";
+      ctx.font = `bold ${Math.round(h * 0.08)}px monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(identifyText, w / 2, h / 2);
+    }
+
+    return this.overlayCanvas;
+  }
+
+  private renderFallback2D(opts: CompositeFrameOptions, w: number, h: number) {
+    const ctx = this.ctx2d!;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, w, h);
+
+    const effectiveMaster = opts.blackout ? 0 : opts.masterOpacity;
+    if (effectiveMaster <= 0.001) return;
+
+    for (const layer of opts.layers) {
+      ctx.save();
+      ctx.globalAlpha = layer.opacity * effectiveMaster;
+      ctx.drawImage(layer.source as CanvasImageSource, 0, 0, w, h);
+      ctx.restore();
+    }
+  }
+
+  dispose() {
+    if (this.gl) {
+      for (const tex of this.textures.values()) {
+        this.gl.deleteTexture(tex);
+      }
+      this.textures.clear();
+      if (this.program) this.gl.deleteProgram(this.program);
+      if (this.vao) this.gl.deleteVertexArray(this.vao);
+    }
+  }
+}

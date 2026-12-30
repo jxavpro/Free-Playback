@@ -1,0 +1,599 @@
+import React from "react";
+import { Sliders, Film, Layers, Tv2, RotateCcw, Crosshair } from "lucide-react";
+import { useShowStore } from "../store/useShowStore";
+import { openMediaFileDialog } from "../lib/tauriBridge";
+import type { BlendMode, LoopMode, TransitionType } from "../types/show";
+
+export const InspectorPanel: React.FC = () => {
+  const selection = useShowStore((s) => s.selection);
+  const columns = useShowStore((s) => s.columns);
+  const layers = useShowStore((s) => s.layers);
+  const outputs = useShowStore((s) => s.outputs);
+  const showCornerPinHandles = useShowStore((s) => s.showCornerPinHandles);
+
+  const updateClip = useShowStore((s) => s.updateClip);
+  const assignMediaClip = useShowStore((s) => s.assignMediaClip);
+  const updateColumn = useShowStore((s) => s.updateColumn);
+  const updateLayer = useShowStore((s) => s.updateLayer);
+  const resetLayerCornerPin = useShowStore((s) => s.resetLayerCornerPin);
+  const updateOutput = useShowStore((s) => s.updateOutput);
+  const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
+  const toggleCornerPinHandles = useShowStore((s) => s.toggleCornerPinHandles);
+
+  const selectedCol = selection?.columnId
+    ? columns.find((c) => c.id === selection.columnId)
+    : undefined;
+  const selectedLayer = selection?.layerId
+    ? layers.find((l) => l.id === selection.layerId)
+    : undefined;
+  const selectedClip =
+    selection?.type === "clip" && selectedCol && selectedLayer
+      ? selectedCol.clips[selectedLayer.id]
+      : undefined;
+  const selectedOutput =
+    selection?.type === "output" && selection.outputId
+      ? outputs.find((o) => o.id === selection.outputId)
+      : undefined;
+
+  return (
+    <aside className="w-72 xl:w-80 shrink-0 bg-[#11151e] border-l border-[#232a3b] flex flex-col overflow-hidden select-none">
+      <div className="h-9 px-3 bg-[#141925] border-b border-[#232a3b] flex items-center gap-2 text-xs font-bold text-slate-200 shrink-0">
+        <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+        <span>Inspector</span>
+      </div>
+
+      <div className="flex-1 overflow-auto p-3 space-y-4 text-xs">
+        {/* CLIP INSPECTOR */}
+        {selection?.type === "clip" && selectedClip && selectedCol && selectedLayer && (
+          <>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1">
+                  <Film className="w-3 h-3" /> Clip Properties
+                </span>
+                <button
+                  onClick={async () => {
+                    const media = await openMediaFileDialog();
+                    if (media) assignMediaClip(selectedCol.id, selectedLayer.id, media);
+                  }}
+                  className="text-[10px] px-2 py-0.5 rounded bg-[#1d2538] hover:bg-cyan-500/20 text-cyan-300"
+                >
+                  Replace Media
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={selectedClip.name}
+                onChange={(e) =>
+                  updateClip(selectedCol.id, selectedLayer.id, { name: e.target.value })
+                }
+                className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+              />
+            </div>
+
+            {/* Playback & Trim */}
+            <div className="space-y-2.5 pt-2 border-t border-[#1f2636]">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Playback & Trim
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">In Point (s)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={selectedClip.inPoint}
+                    onChange={(e) =>
+                      updateClip(selectedCol.id, selectedLayer.id, {
+                        inPoint: Math.max(0, parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1 font-mono text-xs text-slate-200"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">Out Point (0=End)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={selectedClip.outPoint}
+                    onChange={(e) =>
+                      updateClip(selectedCol.id, selectedLayer.id, {
+                        outPoint: Math.max(0, parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1 font-mono text-xs text-slate-200"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Loop Mode</span>
+                </div>
+                <select
+                  value={selectedClip.loopMode}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      loopMode: e.target.value as LoopMode,
+                    })
+                  }
+                  className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1 text-xs text-slate-200"
+                >
+                  <option value="loop">Loop Continuously</option>
+                  <option value="playOncePause">Play Once & Pause Last Frame</option>
+                  <option value="playOnceClear">Play Once & Clear</option>
+                  <option value="autoFollow">Auto-Follow Next Cue</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Speed</span>
+                  <span className="font-mono text-slate-200">
+                    {selectedClip.playbackRate.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2}
+                  step={0.05}
+                  value={selectedClip.playbackRate}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      playbackRate: parseFloat(e.target.value),
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Audio Volume</span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(selectedClip.volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={selectedClip.volume}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      volume: parseFloat(e.target.value),
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+            </div>
+
+            {/* Geometry Transform */}
+            <div className="space-y-2 pt-2 border-t border-[#1f2636]">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Transform
+                </span>
+                <button
+                  onClick={() =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      scaleX: 1,
+                      scaleY: 1,
+                      offsetX: 0,
+                      offsetY: 0,
+                      rotation: 0,
+                    })
+                  }
+                  className="text-[10px] text-slate-400 hover:text-cyan-300 flex items-center gap-0.5"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" /> Reset
+                </button>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Scale</span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(selectedClip.scaleX * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={2.5}
+                  step={0.01}
+                  value={selectedClip.scaleX}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    updateClip(selectedCol.id, selectedLayer.id, { scaleX: v, scaleY: v });
+                  }}
+                  className="pro-fader w-full"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Rotation</span>
+                  <span className="font-mono text-slate-200">{selectedClip.rotation}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={selectedClip.rotation}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      rotation: parseFloat(e.target.value),
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+            </div>
+
+            {/* Color Grading */}
+            <div className="space-y-2 pt-2 border-t border-[#1f2636]">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Color Grading (GPU Shader)
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Brightness</span>
+                  <span className="font-mono text-slate-200">
+                    {selectedClip.colorGrade.brightness.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-0.5}
+                  max={0.5}
+                  step={0.01}
+                  value={selectedClip.colorGrade.brightness}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      colorGrade: {
+                        ...selectedClip.colorGrade,
+                        brightness: parseFloat(e.target.value),
+                      },
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Contrast</span>
+                  <span className="font-mono text-slate-200">
+                    {selectedClip.colorGrade.contrast.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={2}
+                  step={0.02}
+                  value={selectedClip.colorGrade.contrast}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      colorGrade: {
+                        ...selectedClip.colorGrade,
+                        contrast: parseFloat(e.target.value),
+                      },
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Saturation</span>
+                  <span className="font-mono text-slate-200">
+                    {selectedClip.colorGrade.saturation.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.02}
+                  value={selectedClip.colorGrade.saturation}
+                  onChange={(e) =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      colorGrade: {
+                        ...selectedClip.colorGrade,
+                        saturation: parseFloat(e.target.value),
+                      },
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+            </div>
+          </>
+        )}
+
+        {/* COLUMN INSPECTOR */}
+        {selection?.type === "column" && selectedCol && (
+          <div className="space-y-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+              Cue Column {selectedCol.number}
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-400">Cue Name</span>
+              <input
+                type="text"
+                value={selectedCol.name}
+                onChange={(e) => updateColumn(selectedCol.id, { name: e.target.value })}
+                className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-400">Transition Type</span>
+              <select
+                value={selectedCol.transition}
+                onChange={(e) =>
+                  updateColumn(selectedCol.id, {
+                    transition: e.target.value as TransitionType,
+                  })
+                }
+                className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-200"
+              >
+                <option value="cut">Cut (Instant)</option>
+                <option value="fade">Crossfade</option>
+                <option value="dipBlack">Dip to Black</option>
+                <option value="wipeLeft">Wipe Left → Right</option>
+                <option value="wipeRight">Wipe Right → Left</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[10px] text-slate-400">
+                <span>Transition Duration</span>
+                <span className="font-mono text-slate-200">
+                  {selectedCol.transitionDuration.toFixed(1)}s
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={5}
+                step={0.1}
+                value={selectedCol.transitionDuration}
+                onChange={(e) =>
+                  updateColumn(selectedCol.id, {
+                    transitionDuration: parseFloat(e.target.value),
+                  })
+                }
+                className="pro-fader w-full"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-400">Operator Notes</span>
+              <textarea
+                rows={3}
+                value={selectedCol.notes}
+                onChange={(e) => updateColumn(selectedCol.id, { notes: e.target.value })}
+                className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-200 outline-none resize-none"
+                placeholder="Stage cues, lighting notes, audio sync..."
+              />
+            </label>
+          </div>
+        )}
+
+        {/* LAYER INSPECTOR */}
+        {selection?.type === "layer" && selectedLayer && (
+          <div className="space-y-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-purple-400 flex items-center gap-1">
+              <Layers className="w-3 h-3" /> Layer Settings
+            </div>
+
+            <input
+              type="text"
+              value={selectedLayer.name}
+              onChange={(e) => updateLayer(selectedLayer.id, { name: e.target.value })}
+              className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-100"
+            />
+
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-400">Blend Mode</span>
+              <select
+                value={selectedLayer.blendMode}
+                onChange={(e) =>
+                  updateLayer(selectedLayer.id, {
+                    blendMode: e.target.value as BlendMode,
+                  })
+                }
+                className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-200 uppercase"
+              >
+                <option value="normal">Normal</option>
+                <option value="add">Additive (Light)</option>
+                <option value="screen">Screen</option>
+                <option value="multiply">Multiply</option>
+                <option value="overlay">Overlay</option>
+              </select>
+            </label>
+
+            <div className="pt-2 border-t border-[#1f2636] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                  4-Point Corner-Pin Warp
+                </span>
+                <button
+                  onClick={() => resetLayerCornerPin(selectedLayer.id)}
+                  className="text-[10px] text-slate-400 hover:text-white flex items-center gap-0.5"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" /> Reset
+                </button>
+              </div>
+              <button
+                onClick={toggleCornerPinHandles}
+                className={`w-full py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1.5 border transition ${
+                  showCornerPinHandles
+                    ? "bg-amber-500/20 border-amber-400 text-amber-200"
+                    : "bg-[#1a2234] border-[#29354d] text-slate-200"
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                {showCornerPinHandles ? "Hide Stage Handles" : "Edit Handles on Stage"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* OUTPUT INSPECTOR */}
+        {selection?.type === "output" && selectedOutput && (
+          <div className="space-y-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1">
+              <Tv2 className="w-3 h-3" /> Output Surface Mapping
+            </div>
+
+            <div className="text-xs font-semibold text-slate-100">{selectedOutput.name}</div>
+
+            <button
+              onClick={toggleCornerPinHandles}
+              className={`w-full py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1.5 border transition ${
+                showCornerPinHandles
+                  ? "bg-amber-500/20 border-amber-400 text-amber-200"
+                  : "bg-[#1a2234] border-[#29354d] text-slate-200"
+              }`}
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              {showCornerPinHandles ? "Hide Warp Handles" : "Drag Corners on Stage"}
+            </button>
+
+            <button
+              onClick={() => resetOutputCornerPin(selectedOutput.id)}
+              className="w-full py-1.5 rounded text-xs bg-[#181f2e] hover:bg-[#232d42] text-slate-300 flex items-center justify-center gap-1"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset Corner-Pin Homography
+            </button>
+
+            {/* Canvas Slice UV Region */}
+            <div className="pt-2 border-t border-[#1f2636] space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Canvas Slice Region
+              </div>
+              {(["x", "y", "w", "h"] as const).map((axis) => (
+                <label key={axis} className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span className="uppercase">Slice {axis}</span>
+                    <span className="font-mono text-slate-200">
+                      {Math.round(selectedOutput.slice[axis] * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={axis === "w" || axis === "h" ? 0.1 : 0}
+                    max={1}
+                    step={0.01}
+                    value={selectedOutput.slice[axis]}
+                    onChange={(e) =>
+                      updateOutput(selectedOutput.id, {
+                        slice: {
+                          ...selectedOutput.slice,
+                          [axis]: parseFloat(e.target.value),
+                        },
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+              ))}
+            </div>
+
+            {/* Projector Soft-Edge Blending */}
+            <div className="pt-2 border-t border-[#1f2636] space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Projector Soft-Edge Blend
+              </div>
+              {(["left", "right", "top", "bottom"] as const).map((edge) => (
+                <label key={edge} className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span className="capitalize">{edge} Feather</span>
+                    <span className="font-mono text-slate-200">
+                      {Math.round(selectedOutput.edgeBlend[edge] * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.5}
+                    step={0.01}
+                    value={selectedOutput.edgeBlend[edge]}
+                    onChange={(e) =>
+                      updateOutput(selectedOutput.id, {
+                        edgeBlend: {
+                          ...selectedOutput.edgeBlend,
+                          [edge]: parseFloat(e.target.value),
+                        },
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+              ))}
+              <label className="block space-y-0.5">
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span>Blend Gamma</span>
+                  <span className="font-mono text-slate-200">
+                    {selectedOutput.edgeBlend.gamma.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={3.0}
+                  step={0.1}
+                  value={selectedOutput.edgeBlend.gamma}
+                  onChange={(e) =>
+                    updateOutput(selectedOutput.id, {
+                      edgeBlend: {
+                        ...selectedOutput.edgeBlend,
+                        gamma: parseFloat(e.target.value),
+                      },
+                    })
+                  }
+                  className="pro-fader w-full"
+                />
+              </label>
+            </div>
+
+            <label className="flex items-center justify-between pt-2 border-t border-[#1f2636]">
+              <span className="text-slate-300">Calibration Test Grid</span>
+              <input
+                type="checkbox"
+                checked={selectedOutput.showTestGrid}
+                onChange={(e) =>
+                  updateOutput(selectedOutput.id, { showTestGrid: e.target.checked })
+                }
+                className="accent-cyan-400"
+              />
+            </label>
+          </div>
+        )}
+
+        {!selection && (
+          <div className="text-slate-500 text-center py-8">
+            Select a clip, cue column, layer, or output surface to inspect its properties.
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

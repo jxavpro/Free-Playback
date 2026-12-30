@@ -1,0 +1,599 @@
+import React, { useState } from "react";
+import {
+  Monitor,
+  Plus,
+  RefreshCw,
+  Radio,
+  Trash2,
+  Grid3x3,
+  Eye,
+  Wifi,
+  Crosshair,
+  RotateCcw,
+  Cpu,
+  SlidersHorizontal,
+  Send,
+  Network,
+} from "lucide-react";
+import { useShowStore } from "../store/useShowStore";
+
+export const OutputManagerView: React.FC = () => {
+  const monitors = useShowStore((s) => s.monitors);
+  const outputs = useShowStore((s) => s.outputs);
+  const selection = useShowStore((s) => s.selection);
+  const oscStatus = useShowStore((s) => s.oscStatus);
+  const oscPortInput = useShowStore((s) => s.oscPortInput);
+  const oscLog = useShowStore((s) => s.oscLog);
+
+  const artNetStatus = useShowStore((s) => s.artNetStatus);
+  const artNetUniverseInput = useShowStore((s) => s.artNetUniverseInput);
+  const artNetAddressInput = useShowStore((s) => s.artNetAddressInput);
+  const videoIo = useShowStore((s) => s.videoIo);
+  const mediaEngine = useShowStore((s) => s.mediaEngine);
+
+  const refreshMonitors = useShowStore((s) => s.refreshMonitors);
+  const refreshSystemCapabilities = useShowStore((s) => s.refreshSystemCapabilities);
+  const addOutput = useShowStore((s) => s.addOutput);
+  const removeOutput = useShowStore((s) => s.removeOutput);
+  const updateOutput = useShowStore((s) => s.updateOutput);
+  const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
+  const applyOutputSlicePreset = useShowStore((s) => s.applyOutputSlicePreset);
+  const toggleOutputLive = useShowStore((s) => s.toggleOutputLive);
+  const flashIdentifyOutputs = useShowStore((s) => s.flashIdentifyOutputs);
+  const setSelection = useShowStore((s) => s.setSelection);
+  const toggleCornerPinHandles = useShowStore((s) => s.toggleCornerPinHandles);
+  const showCornerPinHandles = useShowStore((s) => s.showCornerPinHandles);
+  const setOscPortInput = useShowStore((s) => s.setOscPortInput);
+  const toggleOscServer = useShowStore((s) => s.toggleOscServer);
+
+  const setArtNetUniverseInput = useShowStore((s) => s.setArtNetUniverseInput);
+  const setArtNetAddressInput = useShowStore((s) => s.setArtNetAddressInput);
+  const toggleArtNetServer = useShowStore((s) => s.toggleArtNetServer);
+  const sendTestArtNetPacket = useShowStore((s) => s.sendTestArtNetPacket);
+
+  const [artNetTargetIp, setArtNetTargetIp] = useState("127.0.0.1");
+
+  return (
+    <div className="flex-1 overflow-auto bg-[#0d1017] p-4 space-y-5">
+      {/* Section 1: Connected Physical Displays */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-cyan-400" />
+              Detected Displays (HDMI / DisplayPort / USB-C)
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Assign any secondary monitor below for borderless fullscreen stage playback.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={flashIdentifyOutputs}
+              className="px-2.5 py-1.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 transition"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Identify Displays
+            </button>
+            <button
+              onClick={() => {
+                refreshMonitors();
+                refreshSystemCapabilities();
+              }}
+              className="px-2.5 py-1.5 rounded bg-[#1b2234] hover:bg-[#242e45] text-slate-200 text-xs font-medium flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {monitors.map((m) => (
+            <div
+              key={m.id}
+              className={`rounded-md border p-3 flex flex-col justify-between ${
+                m.isPrimary
+                  ? "bg-[#151c2b] border-slate-600/60"
+                  : "bg-[#111927] border-cyan-500/35"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-100 truncate">
+                  {m.name}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase whitespace-nowrap shrink-0 ${
+                    m.isPrimary
+                      ? "bg-slate-700 text-slate-200"
+                      : "bg-cyan-500/20 text-cyan-300"
+                  }`}
+                >
+                  {m.isPrimary ? "Console" : "Stage Ready"}
+                </span>
+              </div>
+              <div className="mt-2 font-mono text-[11px] text-slate-400 flex items-center justify-between">
+                <span>
+                  {m.width} × {m.height}
+                </span>
+                <span>
+                  Pos ({m.x}, {m.y}) • {m.scaleFactor}x
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Section 2: Active Output Routing, Canvas Slicing & Edge Blending */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Radio className="w-4 h-4 text-emerald-400" />
+              Multi-Display Output Surfaces & Canvas Slicing
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Slice a wide master canvas across multiple projectors or LED walls with GPU soft-edge blending.
+            </p>
+          </div>
+          <button
+            onClick={addOutput}
+            className="px-3 py-1.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Output Surface
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          {outputs.map((out) => {
+            const isSelected =
+              selection?.type === "output" && selection.outputId === out.id;
+            return (
+              <div
+                key={out.id}
+                onClick={() => setSelection({ type: "output", outputId: out.id })}
+                className={`rounded-md border p-3.5 transition cursor-pointer space-y-2.5 ${
+                  out.enabled
+                    ? "bg-emerald-500/10 border-emerald-500/50"
+                    : isSelected
+                    ? "bg-[#171f30] border-cyan-500/50"
+                    : "bg-[#0e121b] border-[#232b3e] hover:border-slate-600"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <input
+                      type="text"
+                      value={out.name}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => updateOutput(out.id, { name: e.target.value })}
+                      className="bg-[#161c2a] border border-[#2a344b] rounded px-2 py-1 text-xs font-semibold text-slate-100 w-44 outline-none focus:border-cyan-400"
+                    />
+
+                    <select
+                      value={out.monitorIndex}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        updateOutput(out.id, {
+                          monitorIndex: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="bg-[#161c2a] border border-[#2a344b] rounded px-2 py-1 text-xs text-slate-200 outline-none"
+                    >
+                      {monitors.map((m) => (
+                        <option key={m.id} value={m.index}>
+                          #{m.index + 1}: {m.name} ({m.width}×{m.height})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={out.fullscreen}
+                        onChange={(e) =>
+                          updateOutput(out.id, { fullscreen: e.target.checked })
+                        }
+                        className="accent-cyan-400"
+                      />
+                      Fullscreen
+                    </label>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateOutput(out.id, { showTestGrid: !out.showTestGrid });
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border transition ${
+                        out.showTestGrid
+                          ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                          : "bg-[#192030] border-[#28324a] text-slate-300"
+                      }`}
+                    >
+                      <Grid3x3 className="w-3 h-3" />
+                      Test Grid
+                    </button>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelection({ type: "output", outputId: out.id });
+                        if (!showCornerPinHandles) toggleCornerPinHandles();
+                      }}
+                      className="px-2 py-1 rounded text-[11px] flex items-center gap-1 bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      Warp
+                    </button>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        resetOutputCornerPin(out.id);
+                      }}
+                      className="p-1.5 rounded bg-[#192030] hover:bg-[#242e45] text-slate-300"
+                      title="Reset Output Warp"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleOutputLive(out.id);
+                      }}
+                      className={`px-3 py-1 rounded text-xs font-bold transition ${
+                        out.enabled
+                          ? "bg-rose-600 hover:bg-rose-500 text-white"
+                          : "bg-emerald-500 hover:bg-emerald-400 text-[#03140c]"
+                      }`}
+                    >
+                      {out.enabled ? "STOP OUTPUT" : "GO LIVE"}
+                    </button>
+
+                    {outputs.length > 1 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeOutput(out.id);
+                        }}
+                        className="p-1.5 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                        title="Remove Output"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Canvas Slice & Soft-Edge Presets */}
+                <div className="pt-2 border-t border-[#1e2638] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-slate-400 font-mono">
+                    <span>
+                      Slice: X {Math.round(out.slice.x * 100)}% • W {Math.round(out.slice.w * 100)}%
+                    </span>
+                    <span className="text-slate-600">|</span>
+                    <span>
+                      Edge Blend: L {Math.round(out.edgeBlend.left * 100)}% / R{" "}
+                      {Math.round(out.edgeBlend.right * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        applyOutputSlicePreset(out.id, "full");
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#182032] hover:bg-[#232f48] text-slate-300"
+                    >
+                      Full 1:1
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        applyOutputSlicePreset(out.id, "leftHalf");
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#182032] hover:bg-[#232f48] text-cyan-300"
+                    >
+                      Left Half + Blend
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        applyOutputSlicePreset(out.id, "rightHalf");
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#182032] hover:bg-[#232f48] text-cyan-300"
+                    >
+                      Right Half + Blend
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 3: Native Rust Art-Net 4 DMX512 Show Control */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-amber-400" />
+              Art-Net 4 DMX512 Server (GrandMA3 / ETC Eos / Chamsys)
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Native Rust UDP 6454 listener & transmitter with 8-channel media server fixture personality.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1 text-[11px] text-slate-400">
+              Univ:
+              <input
+                type="number"
+                min={0}
+                max={32767}
+                value={artNetUniverseInput}
+                onChange={(e) => setArtNetUniverseInput(parseInt(e.target.value, 10) || 0)}
+                className="w-16 bg-[#0d1017] border border-[#28324a] rounded px-2 py-1 text-xs font-mono text-slate-100 outline-none"
+              />
+            </label>
+            <label className="flex items-center gap-1 text-[11px] text-slate-400">
+              Addr:
+              <input
+                type="number"
+                min={1}
+                max={505}
+                value={artNetAddressInput}
+                onChange={(e) => setArtNetAddressInput(parseInt(e.target.value, 10) || 1)}
+                className="w-16 bg-[#0d1017] border border-[#28324a] rounded px-2 py-1 text-xs font-mono text-slate-100 outline-none"
+              />
+            </label>
+            <button
+              onClick={() => toggleArtNetServer()}
+              className={`px-3 py-1.5 rounded text-xs font-bold transition ${
+                artNetStatus.running
+                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  : "bg-amber-500 hover:bg-amber-400 text-[#181002]"
+              }`}
+            >
+              {artNetStatus.running ? "Stop Art-Net" : "Start Art-Net"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px]">
+          {/* DMX Personality Map & Test Transmit */}
+          <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 space-y-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              8-Channel Fixture Patch (Start Ch {artNetAddressInput})
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-slate-300">
+              <div><span className="text-amber-400">+{0}</span> Master Opacity</div>
+              <div><span className="text-amber-400">+{1}</span> Blackout (&gt;127)</div>
+              <div><span className="text-amber-400">+{2}</span> Cue Column #</div>
+              <div><span className="text-amber-400">+{3}</span> Transport</div>
+              <div><span className="text-amber-400">+{4}</span> Layer 1 Opacity</div>
+              <div><span className="text-amber-400">+{5}</span> Layer 2 Opacity</div>
+              <div><span className="text-amber-400">+{6}</span> Layer 3 Opacity</div>
+              <div><span className="text-amber-400">+{7}</span> Freeze (&gt;127)</div>
+            </div>
+            <div className="pt-2 border-t border-[#1e2536] flex items-center gap-2">
+              <input
+                type="text"
+                value={artNetTargetIp}
+                onChange={(e) => setArtNetTargetIp(e.target.value)}
+                placeholder="Target IP (e.g. 2.255.255.255)"
+                className="flex-1 bg-[#121621] border border-[#28324a] rounded px-2 py-1 text-[11px] font-mono text-slate-200 outline-none"
+              />
+              <button
+                onClick={() => sendTestArtNetPacket(artNetTargetIp)}
+                className="px-2.5 py-1 rounded bg-[#1d2538] hover:bg-amber-500/20 text-amber-300 font-semibold flex items-center gap-1"
+              >
+                <Send className="w-3 h-3" />
+                Tx Test DMX
+              </button>
+            </div>
+          </div>
+
+          {/* Live 16-Channel DMX Universe Monitor */}
+          <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 flex flex-col justify-between">
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+              <span>Live DMX Channels ({artNetAddressInput}–{artNetAddressInput + 15})</span>
+              <span className={artNetStatus.running ? "text-emerald-400" : "text-slate-500"}>
+                {artNetStatus.running
+                  ? `RX ${artNetStatus.packetsReceived} PKTS • U${artNetStatus.universe}`
+                  : "STOPPED"}
+              </span>
+            </div>
+            <div className="grid grid-cols-16 gap-1 h-16 items-end">
+              {artNetStatus.dmxPreview.slice(0, 16).map((val, idx) => (
+                <div key={idx} className="flex flex-col items-center gap-0.5 h-full justify-end">
+                  <div className="w-full bg-[#182030] rounded-sm h-12 flex items-end overflow-hidden">
+                    <div
+                      className="w-full bg-amber-400 transition-all duration-75"
+                      style={{ height: `${Math.round((val / 255) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="text-[8px] font-mono text-slate-500">
+                    {artNetAddressInput + idx}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 4: NDI / Spout / Syphon & Native FFmpeg Media Engine */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* NDI / Spout / Syphon */}
+          <div className="space-y-2.5">
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Network className="w-4 h-4 text-sky-400" />
+              NDI / Spout2 / Syphon Video I/O
+            </h2>
+            <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 text-[11px] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Host Graphics Stack</span>
+                <span className="font-mono text-slate-200">
+                  {videoIo?.platform || "Detecting..."}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">NDI 5/6 Runtime</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    videoIo?.ndiRuntimeDetected ? "text-emerald-400" : "text-amber-400"
+                  }`}
+                >
+                  {videoIo?.ndiRuntimeDetected ? "DETECTED" : "NOT INSTALLED (Optional)"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">GPU Texture Share</span>
+                <span className="font-mono text-cyan-300">
+                  {videoIo?.spoutSupported ? "Spout2 (DirectX)" : ""}{" "}
+                  {videoIo?.syphonSupported ? "Syphon (Metal)" : ""}
+                  {!videoIo?.spoutSupported && !videoIo?.syphonSupported ? "WebGL2 / PipeWire" : ""}
+                </span>
+              </div>
+              {videoIo?.virtualStreams && videoIo.virtualStreams.length > 0 && (
+                <div className="pt-2 border-t border-[#1e2536] space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    Registered Network / Texture Feeds
+                  </div>
+                  {videoIo.virtualStreams.map((s) => (
+                    <div key={s.id} className="flex items-center justify-between font-mono text-[10px]">
+                      <span className="text-slate-200 truncate">{s.name}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                        {s.protocol}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Native Rust FFmpeg / FFprobe Media Engine */}
+          <div className="space-y-2.5">
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-emerald-400" />
+              Native FFmpeg / Hardware Decode Engine
+            </h2>
+            <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 text-[11px] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">FFmpeg / FFprobe Binary</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    mediaEngine?.ffmpegAvailable ? "text-emerald-400" : "text-amber-400"
+                  }`}
+                >
+                  {mediaEngine?.ffmpegAvailable
+                    ? "READY (Probe & Proxy Active)"
+                    : "INSTALL FFMPEG ON PATH"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">GPU Compositor</span>
+                <span className="font-mono text-cyan-300">WebGL2 / Angle D3D11 / Metal</span>
+              </div>
+              <div className="pt-2 border-t border-[#1e2536]">
+                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-1.5">
+                  Supported Hardware & Pro Codecs
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  {(mediaEngine?.hwAccelEncoders?.length
+                    ? mediaEngine.hwAccelEncoders
+                    : ["h264_nvenc", "h264_qsv", "h264_videotoolbox", "hap", "prores_ks"]
+                  ).map((enc) => (
+                    <span
+                      key={enc}
+                      className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300"
+                    >
+                      {enc}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 5: Native Rust UDP OSC Show Control */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Wifi className="w-4 h-4 text-purple-400" />
+              OSC Show Control Server (Bitfocus Companion / Stream Deck / QLab)
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Native Rust UDP listener supporting external show controllers over LAN.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-slate-400">UDP Port:</span>
+            <input
+              type="number"
+              value={oscPortInput}
+              onChange={(e) => setOscPortInput(parseInt(e.target.value, 10) || 8000)}
+              className="w-20 bg-[#0d1017] border border-[#28324a] rounded px-2 py-1 text-xs font-mono text-slate-100 outline-none"
+            />
+            <button
+              onClick={() => toggleOscServer()}
+              className={`px-3 py-1.5 rounded text-xs font-bold transition ${
+                oscStatus.running
+                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  : "bg-purple-500 hover:bg-purple-400 text-white"
+              }`}
+            >
+              {oscStatus.running ? "Stop OSC" : "Start OSC"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+          <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 font-mono space-y-1 text-slate-300">
+            <div className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              Supported OSC Addresses
+            </div>
+            <div><span className="text-cyan-400">/cue/go</span> — Trigger next cue</div>
+            <div><span className="text-cyan-400">/cue/prev</span> — Trigger previous cue</div>
+            <div><span className="text-cyan-400">/cue/column/1</span> — Jump to cue column #</div>
+            <div><span className="text-cyan-400">/transport/play</span> | <span className="text-cyan-400">/transport/pause</span> | <span className="text-cyan-400">/transport/stop</span></div>
+            <div><span className="text-cyan-400">/master/opacity</span> <span className="text-slate-500">[0.0 - 1.0]</span></div>
+            <div><span className="text-cyan-400">/master/blackout</span> <span className="text-slate-500">[0 | 1]</span></div>
+          </div>
+
+          <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 font-mono flex flex-col">
+            <div className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-500 mb-1.5 flex items-center justify-between">
+              <span>Incoming OSC Monitor</span>
+              <span className={oscStatus.running ? "text-emerald-400" : "text-slate-500"}>
+                {oscStatus.running ? `LISTENING :${oscStatus.port}` : "STOPPED"}
+              </span>
+            </div>
+            <div className="flex-1 max-h-28 overflow-auto space-y-0.5 text-[10px] text-slate-400">
+              {oscLog.length === 0 ? (
+                <div className="text-slate-600 italic">No OSC packets received yet.</div>
+              ) : (
+                oscLog.map((line, i) => <div key={i}>{line}</div>)
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};

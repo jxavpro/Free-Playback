@@ -1,0 +1,399 @@
+import type { ClipItem, TestPatternType } from "../types/show";
+
+export function formatTimecode(seconds: number, fps = 30): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const frames = Math.floor((safe - Math.floor(safe)) * fps);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}:${pad(frames)}`;
+}
+
+export function formatClockShort(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const tenths = Math.floor((safe - Math.floor(safe)) * 10);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+}
+
+interface PatternCanvasEntry {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+
+/**
+ * MediaPool owns decoded HTMLVideoElements, HTMLImageElements, live camera streams,
+ * and animated procedural test pattern canvases for real-time GPU upload.
+ */
+export class MediaPool {
+  private videos = new Map<string, HTMLVideoElement>();
+  private images = new Map<string, HTMLImageElement>();
+  private patterns = new Map<string, PatternCanvasEntry>();
+  private cameraVideo: HTMLVideoElement | null = null;
+  private cameraStream: MediaStream | null = null;
+  private cameraInitializing = false;
+
+  getSourceElement(
+    clip: ClipItem,
+    timeSec: number,
+    isPlaying: boolean,
+    masterTimecode: string
+  ): TexImageSource | null {
+    if (clip.kind === "empty") return null;
+
+    if (clip.kind === "video" && clip.src) {
+      return this.getOrCreateVideo(clip, isPlaying);
+    }
+
+    if (clip.kind === "image" && clip.src) {
+      return this.getOrCreateImage(clip);
+    }
+
+    if (clip.kind === "camera") {
+      return this.getOrCreateCamera();
+    }
+
+    if (clip.kind === "solid") {
+      return this.renderSolid(clip.id, clip.solidColor || "#000000");
+    }
+
+    if (clip.kind === "pattern") {
+      return this.renderPattern(
+        clip.id,
+        clip.pattern || "smpte",
+        timeSec,
+        masterTimecode,
+        clip.name
+      );
+    }
+
+    return null;
+  }
+
+  private getOrCreateVideo(clip: ClipItem, isPlaying: boolean): HTMLVideoElement | null {
+    const key = `${clip.id}::${clip.src}`;
+    let video = this.videos.get(key);
+    if (!video) {
+      video = document.createElement("video");
+      video.src = clip.src!;
+      video.crossOrigin = "anonymous";
+      video.playsInline = true;
+      video.preload = "auto";
+      video.muted = clip.volume <= 0.001;
+      video.volume = Math.max(0, Math.min(1, clip.volume));
+      video.playbackRate = clip.playbackRate || 1;
+      video.loop = clip.loopMode === "loop";
+      this.videos.set(key, video);
+    }
+
+    video.loop = clip.loopMode === "loop";
+    video.playbackRate = Math.max(0.25, Math.min(2, clip.playbackRate || 1));
+    video.volume = Math.max(0, Math.min(1, clip.volume));
+    video.muted = clip.volume <= 0.001;
+
+    // Enforce In/Out trim points
+    const inPt = Math.max(0, clip.inPoint || 0);
+    const outPt = clip.outPoint > inPt ? clip.outPoint : video.duration || 0;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      if (video.currentTime < inPt - 0.05) {
+        video.currentTime = inPt;
+      }
+      if (outPt > inPt && video.currentTime >= outPt) {
+        if (clip.loopMode === "loop") {
+          video.currentTime = inPt;
+        } else {
+          video.pause();
+        }
+      }
+    }
+
+    if (isPlaying && video.paused && video.readyState >= 2) {
+      video.play().catch(() => {
+        // Autoplay policy fallback: mute and retry
+        if (video) {
+          video.muted = true;
+          video.play().catch(() => {});
+        }
+      });
+    } else if (!isPlaying && !video.paused) {
+      video.pause();
+    }
+
+    return video.readyState >= 2 ? video : null;
+  }
+
+  getVideoForClip(clip: ClipItem): HTMLVideoElement | null {
+    if (clip.kind !== "video" || !clip.src) return null;
+    return this.videos.get(`${clip.id}::${clip.src}`) ?? null;
+  }
+
+  seekClip(clip: ClipItem, timeSec: number) {
+    const video = this.getVideoForClip(clip);
+    if (video && Number.isFinite(video.duration)) {
+      video.currentTime = Math.max(0, Math.min(video.duration, timeSec));
+    }
+  }
+
+  pauseAllExcept(activeKeys: Set<string>) {
+    for (const [key, video] of this.videos.entries()) {
+      if (!activeKeys.has(key) && !video.paused) {
+        video.pause();
+      }
+    }
+  }
+
+  private getOrCreateImage(clip: ClipItem): HTMLImageElement | null {
+    const key = `${clip.id}::${clip.src}`;
+    let img = this.images.get(key);
+    if (!img) {
+      img = new Image();
+      img.crossOrigin = "anonymous";
+      img.src = clip.src!;
+      this.images.set(key, img);
+    }
+    return img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  private getOrCreateCamera(): HTMLVideoElement | null {
+    if (this.cameraVideo && this.cameraVideo.readyState >= 2) {
+      return this.cameraVideo;
+    }
+    if (!this.cameraInitializing && navigator.mediaDevices?.getUserMedia) {
+      this.cameraInitializing = true;
+      navigator.mediaDevices
+        .getUserMedia({ video: { width: 1920, height: 1080 }, audio: false })
+        .then((stream) => {
+          this.cameraStream = stream;
+          const v = document.createElement("video");
+          v.srcObject = stream;
+          v.muted = true;
+          v.playsInline = true;
+          v.play().catch(() => {});
+          this.cameraVideo = v;
+        })
+        .catch(() => {
+          this.cameraInitializing = false;
+        });
+    }
+    return null;
+  }
+
+  private getPatternCanvas(key: string, width = 1280, height = 720): PatternCanvasEntry {
+    let entry = this.patterns.get(key);
+    if (!entry) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d")!;
+      entry = { canvas, ctx };
+      this.patterns.set(key, entry);
+    }
+    return entry;
+  }
+
+  private renderSolid(id: string, color: string): HTMLCanvasElement {
+    const { canvas, ctx } = this.getPatternCanvas(`solid-${id}`, 64, 64);
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  private renderPattern(
+    id: string,
+    pattern: TestPatternType,
+    t: number,
+    timecode: string,
+    label: string
+  ): HTMLCanvasElement {
+    const { canvas, ctx } = this.getPatternCanvas(`pat-${id}-${pattern}`, 1280, 720);
+    const w = canvas.width;
+    const h = canvas.height;
+
+    if (pattern === "smpte") {
+      const bars = ["#c0c0c0", "#c0c000", "#00c0c0", "#00c000", "#c000c0", "#c00000", "#0000c0"];
+      const bw = w / bars.length;
+      bars.forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.fillRect(i * bw, 0, bw + 1, h * 0.67);
+      });
+      const subBars = ["#0000c0", "#131313", "#c000c0", "#131313", "#00c0c0", "#131313", "#c0c0c0"];
+      subBars.forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.fillRect(i * bw, h * 0.67, bw + 1, h * 0.08);
+      });
+      ctx.fillStyle = "#090b10";
+      ctx.fillRect(0, h * 0.75, w, h * 0.25);
+      // Moving sync pulse bar
+      const px = ((t * 280) % w);
+      ctx.fillStyle = "#22d3ee";
+      ctx.fillRect(px, h * 0.75, 16, h * 0.25);
+
+      ctx.fillStyle = "rgba(10,12,18,0.82)";
+      ctx.fillRect(w * 0.3, h * 0.38, w * 0.4, h * 0.2);
+      ctx.strokeStyle = "#22d3ee";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(w * 0.3, h * 0.38, w * 0.4, h * 0.2);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 36px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("FREE-PLAYBACK SMPTE", w / 2, h * 0.46);
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "bold 32px monospace";
+      ctx.fillText(timecode, w / 2, h * 0.54);
+    } else if (pattern === "grid" || pattern === "alignment") {
+      ctx.fillStyle = "#0a0d14";
+      ctx.fillRect(0, 0, w, h);
+      // Fine grid
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= w; x += 40) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      for (let y = 0; y <= h; y += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+      // Major diagonals + center circle
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(4, 4, w - 8, h - 8);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(w, h);
+      ctx.moveTo(w, 0);
+      ctx.lineTo(0, h);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.35, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Corner markers
+      const corners = [
+        [36, 44, "TL"],
+        [w - 36, 44, "TR"],
+        [36, h - 24, "BL"],
+        [w - 36, h - 24, "BR"],
+      ] as const;
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "bold 24px monospace";
+      ctx.textAlign = "center";
+      corners.forEach(([x, y, txt]) => ctx.fillText(txt, x, y));
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 32px monospace";
+      ctx.fillText(`ALIGNMENT GRID • ${w}x${h}`, w / 2, h / 2 - 12);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "24px monospace";
+      ctx.fillText(timecode, w / 2, h / 2 + 28);
+    } else if (pattern === "gradient") {
+      // Animated stage backdrop shader-like sweep
+      const g = ctx.createLinearGradient(
+        w * (0.5 + 0.5 * Math.cos(t * 0.5)),
+        0,
+        w * (0.5 + 0.5 * Math.sin(t * 0.4)),
+        h
+      );
+      g.addColorStop(0, "#0f172a");
+      g.addColorStop(0.35, "#1e1b4b");
+      g.addColorStop(0.7, "#0e7490");
+      g.addColorStop(1, "#020617");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+
+      // Soft floating light orbs for rich live stage look
+      for (let i = 0; i < 4; i++) {
+        const cx = w * (0.2 + 0.6 * (0.5 + 0.5 * Math.sin(t * (0.35 + i * 0.12) + i * 1.7)));
+        const cy = h * (0.2 + 0.6 * (0.5 + 0.5 * Math.cos(t * (0.28 + i * 0.15) + i * 2.1)));
+        const rad = 180 + i * 45;
+        const rg = ctx.createRadialGradient(cx, cy, 10, cx, cy, rad);
+        const colors = [
+          "rgba(34, 211, 238, 0.32)",
+          "rgba(168, 85, 247, 0.28)",
+          "rgba(16, 185, 129, 0.25)",
+          "rgba(59, 130, 246, 0.28)",
+        ];
+        rg.addColorStop(0, colors[i]);
+        rg.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = rg;
+        ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+      }
+
+      // Subtle horizon grid
+      ctx.strokeStyle = "rgba(255,255,255,0.06)";
+      ctx.lineWidth = 1;
+      for (let y = h * 0.55; y < h; y += 28) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+    } else if (pattern === "pulse") {
+      // Energetic stinger / motion graphics canvas
+      ctx.fillStyle = "#05070d";
+      ctx.fillRect(0, 0, w, h);
+      const rings = 9;
+      for (let i = 0; i < rings; i++) {
+        const phase = ((t * 0.7 + i / rings) % 1);
+        const r = phase * w * 0.65;
+        ctx.strokeStyle = `hsla(${(190 + phase * 110) % 360}, 92%, 60%, ${(1 - phase) * 0.85})`;
+        ctx.lineWidth = 4 + (1 - phase) * 10;
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.font = "bold 46px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(label.toUpperCase(), w / 2, h / 2 + 16);
+    } else {
+      // Live Timecode Burn-In
+      ctx.fillStyle = "#07090f";
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(24, 24, w - 48, h - 48);
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = "bold 28px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("LIVE MASTER TIMECODE • 30 FPS", w / 2, h * 0.36);
+
+      ctx.fillStyle = "#22d3ee";
+      ctx.font = "bold 124px monospace";
+      ctx.fillText(timecode, w / 2, h * 0.56);
+
+      // Sweeping frame progress bar
+      const frac = t - Math.floor(t);
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(w * 0.15, h * 0.68, w * 0.7, 14);
+      ctx.fillStyle = "#10b981";
+      ctx.fillRect(w * 0.15, h * 0.68, w * 0.7 * frac, 14);
+    }
+
+    return canvas;
+  }
+
+  dispose() {
+    for (const v of this.videos.values()) {
+      v.pause();
+      v.src = "";
+    }
+    this.videos.clear();
+    this.images.clear();
+    this.patterns.clear();
+    if (this.cameraStream) {
+      this.cameraStream.getTracks().forEach((t) => t.stop());
+      this.cameraStream = null;
+    }
+  }
+}

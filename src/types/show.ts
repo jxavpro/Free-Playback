@@ -1,0 +1,225 @@
+export type MediaSourceKind =
+  | "video"
+  | "image"
+  | "pattern"
+  | "camera"
+  | "solid"
+  | "empty";
+
+export type TestPatternType =
+  | "smpte"
+  | "grid"
+  | "alignment"
+  | "gradient"
+  | "pulse"
+  | "timecode";
+
+export type BlendMode = "normal" | "add" | "multiply" | "screen" | "overlay";
+
+export type TransitionType = "cut" | "fade" | "dipBlack" | "wipeLeft" | "wipeRight";
+
+export type LoopMode = "loop" | "playOncePause" | "playOnceClear" | "autoFollow";
+
+export interface CornerPin {
+  tl: [number, number]; // normalized [0..1, 0..1]
+  tr: [number, number];
+  br: [number, number];
+  bl: [number, number];
+}
+
+export interface ClipColorGrade {
+  brightness: number; // -1 to 1, default 0
+  contrast: number;   // 0 to 2, default 1
+  saturation: number; // 0 to 2, default 1
+}
+
+export interface ClipItem {
+  id: string;
+  name: string;
+  kind: MediaSourceKind;
+  src?: string; // URL, blob URL, or Tauri asset URL
+  filePath?: string; // Native filesystem path for show persistence
+  pattern?: TestPatternType;
+  solidColor?: string;
+  inPoint: number; // seconds
+  outPoint: number; // seconds (0 = full duration)
+  duration: number; // seconds (detected or nominal)
+  playbackRate: number; // 0.25 .. 2.0
+  volume: number; // 0 .. 1
+  loopMode: LoopMode;
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+  rotation: number; // degrees
+  colorGrade: ClipColorGrade;
+}
+
+export interface Layer {
+  id: string;
+  name: string;
+  opacity: number; // 0 .. 1
+  muted: boolean;
+  solo: boolean;
+  blendMode: BlendMode;
+  cornerPin: CornerPin;
+  locked: boolean;
+  color: string;
+}
+
+export interface CueColumn {
+  id: string;
+  number: string; // e.g., "01", "02"
+  name: string;
+  color: string;
+  transition: TransitionType;
+  transitionDuration: number; // seconds
+  autoFollow: boolean;
+  autoFollowDelay: number; // seconds
+  notes: string;
+  // Map of layerId -> ClipItem
+  clips: Record<string, ClipItem>;
+}
+
+export interface MonitorInfo {
+  id: string;
+  index: number;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  scaleFactor: number;
+  isPrimary: boolean;
+}
+
+export interface CanvasSlice {
+  x: number; // normalized 0..1 start X in master canvas
+  y: number; // normalized 0..1 start Y in master canvas
+  w: number; // normalized 0..1 width
+  h: number; // normalized 0..1 height
+}
+
+export interface EdgeBlend {
+  left: number;   // 0..0.5 soft-edge feather width
+  right: number;  // 0..0.5
+  top: number;    // 0..0.5
+  bottom: number; // 0..0.5
+  gamma: number;  // 1.0..3.0 blend curve gamma (default 2.2)
+}
+
+export interface OutputConfig {
+  id: string;
+  name: string;
+  monitorIndex: number;
+  enabled: boolean;
+  fullscreen: boolean;
+  alwaysOnTop: boolean;
+  cornerPin: CornerPin;
+  slice: CanvasSlice;
+  edgeBlend: EdgeBlend;
+  showTestGrid: boolean;
+  identifyOverlay: boolean;
+  brightness: number;
+}
+
+export interface OscStatus {
+  running: boolean;
+  port: number;
+  lastMessage: string | null;
+}
+
+export interface ArtNetStatus {
+  running: boolean;
+  port: number;
+  universe: number;
+  startAddress: number;
+  packetsReceived: number;
+  lastSender: string | null;
+  dmxPreview: number[];
+}
+
+export interface NetworkVideoSource {
+  id: string;
+  name: string;
+  protocol: string;
+  url: string;
+  status: string;
+}
+
+export interface VideoIoCapabilities {
+  platform: string;
+  ndiRuntimeDetected: boolean;
+  ndiRuntimePath: string | null;
+  spoutSupported: boolean;
+  syphonSupported: boolean;
+  virtualStreams: NetworkVideoSource[];
+}
+
+export interface MediaEngineStatus {
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  ffmpegVersion: string | null;
+  hwAccelEncoders: string[];
+}
+
+export interface MediaProbeResult {
+  filePath: string;
+  formatName: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string;
+  audioCodec: string | null;
+  bitrateKbps: number;
+}
+
+export interface TransportState {
+  isPlaying: boolean;
+  currentTime: number; // seconds of active cue
+  duration: number; // seconds of active cue
+  fps: number;
+  masterOpacity: number; // 0 .. 1
+  blackout: boolean;
+  freeze: boolean;
+  transitionProgress: number; // 0..1 when transitioning
+}
+
+export type WorkspaceTab = "dashboard" | "cuelist" | "outputs";
+
+export interface ShowFileData {
+  version: string;
+  name: string;
+  layers: Layer[];
+  columns: CueColumn[];
+  outputs: OutputConfig[];
+}
+
+export const DEFAULT_CORNER_PIN: CornerPin = {
+  tl: [0, 0],
+  tr: [1, 0],
+  br: [1, 1],
+  bl: [0, 1],
+};
+
+export const DEFAULT_SLICE: CanvasSlice = {
+  x: 0,
+  y: 0,
+  w: 1,
+  h: 1,
+};
+
+export const DEFAULT_EDGE_BLEND: EdgeBlend = {
+  left: 0,
+  right: 0,
+  top: 0,
+  bottom: 0,
+  gamma: 2.2,
+};
+
+export const DEFAULT_COLOR_GRADE: ClipColorGrade = {
+  brightness: 0,
+  contrast: 1,
+  saturation: 1,
+};
