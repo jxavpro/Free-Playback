@@ -15,6 +15,7 @@ interface SyncPayload {
   freeze: boolean;
   outputs: OutputConfig[];
   cueStartTimeMs: number;
+  seekRequest?: { seq: number; timeSec: number } | null;
 }
 
 /**
@@ -111,6 +112,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
     let rafId = 0;
     let lastTime = performance.now();
     let clockSec = 0;
+    let lastSeekSeq = 0;
 
     const renderLoop = (now: number) => {
       rafId = requestAnimationFrame(renderLoop);
@@ -127,6 +129,17 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
       const prevCol = s.previousColumnId
         ? s.columns.find((c) => c.id === s.previousColumnId)
         : undefined;
+
+      // Sync video timeline scrub position from console
+      if (s.seekRequest && s.seekRequest.seq !== lastSeekSeq && currCol) {
+        lastSeekSeq = s.seekRequest.seq;
+        for (const layer of s.layers) {
+          const clip = currCol.clips[layer.id];
+          if (clip && clip.kind === "video") {
+            pool.seekClip(clip, s.seekRequest.timeSec);
+          }
+        }
+      }
 
       const transDur = Math.max(0.001, currCol?.transitionDuration ?? 0.5);
       const rawProgress =

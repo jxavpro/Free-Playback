@@ -321,6 +321,8 @@ export const DashboardGrid: React.FC = () => {
                     return (
                       <td
                         key={`${col.id}-${layer.id}`}
+                        data-drop-col={col.id}
+                        data-drop-layer={layer.id}
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={(e) => handleDropFile(e, col.id, layer.id)}
                         className={`border-b border-r border-[#232a3b] p-1.5 align-top relative ${

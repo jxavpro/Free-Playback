@@ -276,6 +276,9 @@ interface ShowStore {
   isPlaying: boolean;
   cueStartTimeMs: number;
   cueElapsedSec: number;
+  activeVideoTime: number;
+  activeVideoDuration: number;
+  seekRequest: { seq: number; timeSec: number } | null;
   masterOpacity: number;
   blackout: boolean;
   freeze: boolean;
@@ -325,6 +328,8 @@ interface ShowStore {
   toggleCornerPinHandles: () => void;
   setStagePreviewMode: (mode: OutputSignalMode) => void;
   setCueElapsed: (sec: number) => void;
+  setActiveVideoTiming: (timeSec: number, durationSec: number) => void;
+  seekActiveVideo: (timeSec: number) => void;
   setFps: (fps: number) => void;
 
   // Layers
@@ -349,6 +354,11 @@ interface ShowStore {
     columnId: string,
     layerId: string,
     media: { name: string; src: string; filePath?: string; kind: "video" | "image" }
+  ) => void;
+  importDroppedFiles: (
+    files: { name: string; src: string; filePath?: string; kind: "video" | "image" }[],
+    targetColumnId?: string,
+    targetLayerId?: string
   ) => void;
 
   // Outputs
@@ -425,6 +435,9 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   isPlaying: true,
   cueStartTimeMs: Date.now(),
   cueElapsedSec: 0,
+  activeVideoTime: 0,
+  activeVideoDuration: 60,
+  seekRequest: null,
   masterOpacity: 1,
   blackout: false,
   freeze: false,
@@ -536,6 +549,18 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   toggleSafeGuides: () => set((s) => ({ showSafeGuides: !s.showSafeGuides })),
   toggleCornerPinHandles: () => set((s) => ({ showCornerPinHandles: !s.showCornerPinHandles })),
   setCueElapsed: (cueElapsedSec) => set({ cueElapsedSec }),
+  setActiveVideoTiming: (activeVideoTime, activeVideoDuration) =>
+    set({ activeVideoTime, activeVideoDuration }),
+  seekActiveVideo: (timeSec) => {
+    const clamped = Math.max(0, timeSec);
+    set((s) => ({
+      activeVideoTime: clamped,
+      cueElapsedSec: clamped,
+      cueStartTimeMs: Date.now() - clamped * 1000,
+      seekRequest: { seq: (s.seekRequest?.seq ?? 0) + 1, timeSec: clamped },
+    }));
+    get().syncOutputsNow();
+  },
   setFps: (fps) => set({ fps }),
 
   addLayer: () => {
@@ -725,6 +750,60 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       })
     );
     set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  importDroppedFiles: (files, targetColumnId, targetLayerId) => {
+    if (!files.length) return;
+    const state = get();
+    const defaultLayerId = targetLayerId || state.layers[0]?.id;
+    if (!defaultLayerId) return;
+
+    // If dropped onto a specific cell, assign first file there; any additional files become new cue columns
+    let remaining = files;
+    if (targetColumnId && targetLayerId) {
+      const [first, ...rest] = files;
+      state.assignMediaClip(targetColumnId, targetLayerId, first);
+      remaining = rest;
+    }
+
+    if (remaining.length > 0) {
+      const palette = ["#0ea5e9", "#8b5cf6", "#ec4899", "#10b981", "#f59e0b", "#6366f1"];
+      set((s) => {
+        const nextCols = [...s.columns];
+        let lastColId = s.activeColumnId;
+        for (const file of remaining) {
+          const num = nextCols.length + 1;
+          const colId = uid("col");
+          lastColId = colId;
+          const cleanName = file.name.replace(/\.[^/.]+$/, "");
+          nextCols.push({
+            id: colId,
+            number: String(num).padStart(2, "0"),
+            name: cleanName || `Cue ${num}`,
+            color: palette[(num - 1) % palette.length],
+            transition: "fade",
+            transitionDuration: 0.6,
+            autoFollow: false,
+            autoFollowDelay: 0,
+            notes: file.filePath || "",
+            clips: {
+              [defaultLayerId]: makeClip({
+                name: file.name,
+                kind: file.kind,
+                src: file.src,
+                filePath: file.filePath,
+                duration: file.kind === "image" ? 30 : 0,
+              }),
+            },
+          });
+        }
+        return {
+          columns: nextCols,
+          selection: { type: "clip", columnId: lastColId, layerId: defaultLayerId },
+        };
+      });
+      get().syncOutputsNow();
+    }
   },
 
   refreshMonitors: async () => {
@@ -1161,6 +1240,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       freeze: s.freeze,
       outputs: s.outputs,
       cueStartTimeMs: s.cueStartTimeMs,
+      seekRequest: s.seekRequest,
     };
     outputChannel?.postMessage(payload);
     broadcastOutputState(payload).catch(() => {});

@@ -1,4 +1,5 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
+import { Upload } from "lucide-react";
 import { TopBar } from "./components/TopBar";
 import { StageMonitor } from "./components/StageMonitor";
 import { DashboardGrid } from "./components/DashboardGrid";
@@ -10,6 +11,37 @@ import { OutputWindow } from "./components/OutputWindow";
 import { useShowStore } from "./store/useShowStore";
 import { isTauriRuntime } from "./lib/tauriBridge";
 
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "m4v", "avi", "mpg", "mpeg"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"]);
+
+function classifyFilePath(filePath: string): { name: string; kind: "video" | "image" } | null {
+  const name = filePath.split(/[\\/]/).pop() || filePath;
+  const ext = name.split(".").pop()?.toLowerCase() || "";
+  if (VIDEO_EXTS.has(ext)) return { name, kind: "video" };
+  if (IMAGE_EXTS.has(ext)) return { name, kind: "image" };
+  return null;
+}
+
+function findDropCellAtPoint(x: number, y: number): { columnId?: string; layerId?: string } {
+  // Tauri drop coordinates are physical pixels on Windows; try both logical and physical
+  const dpr = window.devicePixelRatio || 1;
+  const candidates = [
+    [x / dpr, y / dpr],
+    [x, y],
+  ];
+  for (const [cx, cy] of candidates) {
+    const els = document.elementsFromPoint(cx, cy);
+    for (const el of els) {
+      const col = el.getAttribute("data-drop-col");
+      const layer = el.getAttribute("data-drop-layer");
+      if (col && layer) {
+        return { columnId: col, layerId: layer };
+      }
+    }
+  }
+  return {};
+}
+
 export const App: React.FC = () => {
   // Detect dedicated fullscreen Output Display via Rust initialization_script OR URL query param
   const winGlobals = window as unknown as {
@@ -19,6 +51,8 @@ export const App: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
   const isOutputMode = winGlobals.__FPB_OUTPUT_MODE__ === true || params.get("mode") === "output";
   const outputId = winGlobals.__FPB_OUTPUT_ID__ || params.get("outputId") || "main-stage";
+
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const activeTab = useShowStore((s) => s.activeTab);
   const refreshMonitors = useShowStore((s) => s.refreshMonitors);
@@ -67,10 +101,11 @@ export const App: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
 
-    // Subscribe to native Rust UDP OSC, Art-Net DMX512, and Output Window ready handshakes
+    // Subscribe to native Rust UDP OSC, Art-Net DMX512, Output Window handshakes, and Native OS Drag-and-Drop
     let unlistenOsc: (() => void) | null = null;
     let unlistenArtNet: (() => void) | null = null;
     let unlistenOutputReady: (() => void) | null = null;
+    let unlistenDragDrop: (() => void) | null = null;
 
     const bc =
       typeof BroadcastChannel !== "undefined"
@@ -107,6 +142,51 @@ export const App: React.FC = () => {
           unlistenOutputReady = fn;
         });
       });
+
+      // Native Tauri v2 OS Drag-and-Drop (Windows Explorer / macOS Finder)
+      Promise.all([
+        import("@tauri-apps/api/webview"),
+        import("@tauri-apps/api/core"),
+      ]).then(([{ getCurrentWebview }, { convertFileSrc }]) => {
+        getCurrentWebview()
+          .onDragDropEvent((event) => {
+            const payload = event.payload;
+            if (payload.type === "enter" || payload.type === "over") {
+              setIsDraggingFiles(true);
+            } else if (payload.type === "leave") {
+              setIsDraggingFiles(false);
+            } else if (payload.type === "drop") {
+              setIsDraggingFiles(false);
+              const mediaItems: {
+                name: string;
+                src: string;
+                filePath: string;
+                kind: "video" | "image";
+              }[] = [];
+              for (const fp of payload.paths) {
+                const info = classifyFilePath(fp);
+                if (info) {
+                  mediaItems.push({
+                    name: info.name,
+                    kind: info.kind,
+                    filePath: fp,
+                    src: convertFileSrc(fp),
+                  });
+                }
+              }
+              if (mediaItems.length > 0) {
+                const pos = payload.position;
+                const target = pos ? findDropCellAtPoint(pos.x, pos.y) : {};
+                useShowStore
+                  .getState()
+                  .importDroppedFiles(mediaItems, target.columnId, target.layerId);
+              }
+            }
+          })
+          .then((fn) => {
+            unlistenDragDrop = fn;
+          });
+      });
     }
 
     return () => {
@@ -115,6 +195,7 @@ export const App: React.FC = () => {
       unlistenOsc?.();
       unlistenArtNet?.();
       unlistenOutputReady?.();
+      unlistenDragDrop?.();
     };
   }, [isOutputMode, refreshMonitors, refreshSystemCapabilities, handleOscCommand, handleArtNetDmx]);
 
@@ -122,8 +203,37 @@ export const App: React.FC = () => {
     return <OutputWindow outputId={outputId} />;
   }
 
+  // Browser preview HTML5 drag-and-drop fallback
+  const handleBrowserDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFiles(false);
+    if (isTauriRuntime()) return; // Handled natively by onDragDropEvent with real file paths
+    const fileList = Array.from(e.dataTransfer.files || []);
+    const mediaItems = fileList
+      .filter((f) => f.type.startsWith("video/") || f.type.startsWith("image/"))
+      .map((f) => ({
+        name: f.name,
+        src: URL.createObjectURL(f),
+        kind: (f.type.startsWith("image/") ? "image" : "video") as "video" | "image",
+      }));
+    if (mediaItems.length > 0) {
+      const target = findDropCellAtPoint(e.clientX, e.clientY);
+      useShowStore.getState().importDroppedFiles(mediaItems, target.columnId, target.layerId);
+    }
+  };
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0d0f14] text-[#e6e9f0] overflow-hidden">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isTauriRuntime()) setIsDraggingFiles(true);
+      }}
+      onDragLeave={(e) => {
+        if (!isTauriRuntime() && e.currentTarget === e.target) setIsDraggingFiles(false);
+      }}
+      onDrop={handleBrowserDrop}
+      className="relative h-screen w-screen flex flex-col bg-[#0d0f14] text-[#e6e9f0] overflow-hidden"
+    >
       <TopBar />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -140,6 +250,21 @@ export const App: React.FC = () => {
         {/* Right Context Inspector */}
         <InspectorPanel />
       </div>
+
+      {/* Drag-and-Drop Overlay */}
+      {isDraggingFiles && (
+        <div className="pointer-events-none absolute inset-0 z-50 bg-cyan-950/50 backdrop-blur-[2px] border-4 border-dashed border-cyan-400 flex items-center justify-center">
+          <div className="bg-[#0d121d]/95 border border-cyan-400/70 rounded-xl px-8 py-6 shadow-2xl flex flex-col items-center gap-2 text-center">
+            <Upload className="w-10 h-10 text-cyan-300 animate-bounce" />
+            <div className="text-base font-bold text-white">
+              Drop Video or Image Files to Import
+            </div>
+            <div className="text-xs text-cyan-200/80">
+              Drop directly onto any Dashboard cell, or drop anywhere to create new cue columns
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Status Bar */}
       <footer className="h-6 px-3 bg-[#0b0e14] border-t border-[#1e2536] flex items-center justify-between text-[10px] text-slate-500 select-none shrink-0">

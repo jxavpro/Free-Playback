@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Crosshair, Grid3x3, RotateCcw } from "lucide-react";
+import { Crosshair, Grid3x3, RotateCcw, Rewind, FastForward, Scissors } from "lucide-react";
 import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
-import { MediaPool, formatTimecode } from "../engine/MediaPool";
+import { MediaPool, formatClockShort, formatTimecode } from "../engine/MediaPool";
 import { useShowStore } from "../store/useShowStore";
 import type { CornerPin, Layer } from "../types/show";
 
@@ -10,10 +10,12 @@ type CornerKey = "tl" | "tr" | "br" | "bl";
 export const StageMonitor: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const timelineRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CompositorEngine | null>(null);
   const poolRef = useRef<MediaPool | null>(null);
   const [backend, setBackend] = useState<"WebGL2" | "Canvas2D">("WebGL2");
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const columns = useShowStore((s) => s.columns);
@@ -23,6 +25,8 @@ export const StageMonitor: React.FC = () => {
   const fps = useShowStore((s) => s.fps);
   const blackout = useShowStore((s) => s.blackout);
   const freeze = useShowStore((s) => s.freeze);
+  const activeVideoTime = useShowStore((s) => s.activeVideoTime);
+  const activeVideoDuration = useShowStore((s) => s.activeVideoDuration);
   const showSafeGuides = useShowStore((s) => s.showSafeGuides);
   const showCornerPinHandles = useShowStore((s) => s.showCornerPinHandles);
   const stagePreviewMode = useShowStore((s) => s.stagePreviewMode);
@@ -33,8 +37,24 @@ export const StageMonitor: React.FC = () => {
   const resetLayerCornerPin = useShowStore((s) => s.resetLayerCornerPin);
   const updateOutput = useShowStore((s) => s.updateOutput);
   const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
+  const updateClip = useShowStore((s) => s.updateClip);
+  const seekActiveVideo = useShowStore((s) => s.seekActiveVideo);
 
   const activeColumn = columns.find((c) => c.id === activeColumnId);
+
+  // Find primary active clip (first video clip in active column, or first non-empty clip)
+  const primaryEntry = (() => {
+    if (!activeColumn) return null;
+    for (const l of layers) {
+      const c = activeColumn.clips[l.id];
+      if (c && c.kind === "video") return { layerId: l.id, clip: c };
+    }
+    for (const l of layers) {
+      const c = activeColumn.clips[l.id];
+      if (c && c.kind !== "empty") return { layerId: l.id, clip: c };
+    }
+    return null;
+  })();
 
   // Determine which corner pin is currently editable on stage (selected output or selected layer)
   const editingOutput =
@@ -65,6 +85,7 @@ export const StageMonitor: React.FC = () => {
     let fpsAccumulator = 0;
     let tcAccumulator = 0;
     let clockSec = 0;
+    let lastSeekSeq = 0;
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -82,20 +103,55 @@ export const StageMonitor: React.FC = () => {
       const state = useShowStore.getState();
       if (state.freeze) return;
 
-      if (state.isPlaying) {
-        clockSec += dt;
-        tcAccumulator += dt;
-        // Throttle React/Zustand timecode updates to 10Hz instead of 60Hz to prevent UI lag!
-        if (tcAccumulator >= 0.1) {
-          tcAccumulator = 0;
-          state.setCueElapsed((Date.now() - state.cueStartTimeMs) / 1000);
-        }
-      }
-
       const currCol = state.columns.find((c) => c.id === state.activeColumnId);
       const prevCol = state.previousColumnId
         ? state.columns.find((c) => c.id === state.previousColumnId)
         : undefined;
+
+      // Apply timeline scrub seek requests immediately to active video elements
+      if (state.seekRequest && state.seekRequest.seq !== lastSeekSeq && currCol) {
+        lastSeekSeq = state.seekRequest.seq;
+        for (const layer of state.layers) {
+          const clip = currCol.clips[layer.id];
+          if (clip && clip.kind === "video") {
+            pool.seekClip(clip, state.seekRequest.timeSec);
+          }
+        }
+      }
+
+      if (state.isPlaying) {
+        clockSec += dt;
+      }
+
+      tcAccumulator += dt;
+      // Throttle React/Zustand timecode & timeline readout updates to 10Hz to keep UI buttery smooth
+      if (tcAccumulator >= 0.1) {
+        tcAccumulator = 0;
+        const elapsed = (Date.now() - state.cueStartTimeMs) / 1000;
+        if (state.isPlaying) {
+          state.setCueElapsed(elapsed);
+        }
+        // Extract real HTMLVideoElement currentTime/duration for the primary video clip
+        let vTime = elapsed;
+        let vDur = 60;
+        if (currCol) {
+          for (const layer of state.layers) {
+            const clip = currCol.clips[layer.id];
+            if (clip && clip.kind === "video") {
+              const vid = pool.getVideoForClip(clip);
+              if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+                vTime = vid.currentTime;
+                vDur = vid.duration;
+                break;
+              }
+            } else if (clip && clip.duration > 0) {
+              vDur = clip.duration;
+              vTime = elapsed % vDur;
+            }
+          }
+        }
+        state.setActiveVideoTiming(vTime, vDur);
+      }
 
       const transDur = Math.max(0.001, currCol?.transitionDuration ?? 0.5);
       const transElapsed = (now - state.transitionStartedAt) / 1000;
@@ -349,6 +405,173 @@ export const StageMonitor: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Interactive Video Timeline & Scrub Bar (Mitti / Millumin Style) */}
+      {(() => {
+        const dur = Math.max(0.1, activeVideoDuration || 60);
+        const cur = Math.max(0, Math.min(dur, activeVideoTime || 0));
+        const inPt = primaryEntry?.clip.inPoint ? Math.min(dur, primaryEntry.clip.inPoint) : 0;
+        const outPt =
+          primaryEntry?.clip.outPoint && primaryEntry.clip.outPoint > inPt
+            ? Math.min(dur, primaryEntry.clip.outPoint)
+            : dur;
+        const rem = Math.max(0, outPt - cur);
+        const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+        const inPct = Math.max(0, Math.min(100, (inPt / dur) * 100));
+        const outPct = Math.max(0, Math.min(100, (outPt / dur) * 100));
+
+        const scrubFromEvent = (e: React.PointerEvent) => {
+          if (!timelineRef.current) return;
+          const rect = timelineRef.current.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          seekActiveVideo(ratio * dur);
+        };
+
+        return (
+          <div className="px-3 py-2 bg-[#0e121b] border-t border-[#1e2536] flex flex-col gap-1.5 select-none">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              {/* Left: Active clip name + Elapsed / Duration */}
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 rounded bg-[#182032] text-cyan-300 font-mono text-[10px] font-bold uppercase">
+                  TIMELINE
+                </span>
+                <span className="text-slate-200 font-medium truncate max-w-[200px]">
+                  {primaryEntry ? primaryEntry.clip.name : "No Active Media"}
+                </span>
+                <span className="font-mono text-cyan-300 font-bold">
+                  {formatClockShort(cur)}
+                </span>
+                <span className="text-slate-500">/</span>
+                <span className="font-mono text-slate-400">
+                  {formatClockShort(dur)}
+                </span>
+              </div>
+
+              {/* Center: Quick Seek & In/Out Trim Buttons */}
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => seekActiveVideo(Math.max(inPt, cur - 5))}
+                  className="px-1.5 py-0.5 rounded bg-[#171e2d] hover:bg-[#232d44] text-slate-300 text-[10px] font-mono flex items-center gap-0.5"
+                  title="Jump Back 5s"
+                >
+                  <Rewind className="w-3 h-3" /> -5s
+                </button>
+                <button
+                  onClick={() => seekActiveVideo(Math.min(outPt, cur + 5))}
+                  className="px-1.5 py-0.5 rounded bg-[#171e2d] hover:bg-[#232d44] text-slate-300 text-[10px] font-mono flex items-center gap-0.5"
+                  title="Jump Forward 5s"
+                >
+                  +5s <FastForward className="w-3 h-3" />
+                </button>
+
+                {primaryEntry && activeColumn && (
+                  <>
+                    <div className="w-px h-3.5 bg-[#252f44] mx-1" />
+                    <button
+                      onClick={() =>
+                        updateClip(activeColumn.id, primaryEntry.layerId, {
+                          inPoint: Number(cur.toFixed(2)),
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-[#171e2d] hover:bg-emerald-500/20 text-emerald-300 text-[10px] font-mono flex items-center gap-0.5"
+                      title="Set Clip In Point to current playhead"
+                    >
+                      <Scissors className="w-2.5 h-2.5" /> Set In
+                    </button>
+                    <button
+                      onClick={() =>
+                        updateClip(activeColumn.id, primaryEntry.layerId, {
+                          outPoint: Number(cur.toFixed(2)),
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-[#171e2d] hover:bg-amber-500/20 text-amber-300 text-[10px] font-mono flex items-center gap-0.5"
+                      title="Set Clip Out Point to current playhead"
+                    >
+                      Set Out
+                    </button>
+                    {(inPt > 0 || (primaryEntry.clip.outPoint > 0 && outPt < dur)) && (
+                      <button
+                        onClick={() =>
+                          updateClip(activeColumn.id, primaryEntry.layerId, {
+                            inPoint: 0,
+                            outPoint: 0,
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded bg-[#171e2d] hover:bg-rose-500/20 text-rose-300 text-[10px] font-mono"
+                        title="Clear In/Out Trim"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Right: Mitti-style Color-Coded Remaining Countdown */}
+              <div
+                className={`font-mono text-xs font-bold px-2 py-0.5 rounded border ${
+                  rem <= 5
+                    ? "bg-rose-600/25 border-rose-500/60 text-rose-300 animate-pulse"
+                    : rem <= 10
+                    ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
+                    : "bg-[#090c12] border-[#222b3e] text-slate-300"
+                }`}
+                title="Remaining Time"
+              >
+                -{formatClockShort(rem)}
+              </div>
+            </div>
+
+            {/* Interactive Scrubbing Track */}
+            <div
+              ref={timelineRef}
+              onPointerDown={(e) => {
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                setScrubbing(true);
+                scrubFromEvent(e);
+              }}
+              onPointerMove={(e) => {
+                if (scrubbing) scrubFromEvent(e);
+              }}
+              onPointerUp={() => setScrubbing(false)}
+              onPointerCancel={() => setScrubbing(false)}
+              className="relative h-5 bg-[#080b11] border border-[#232c40] rounded cursor-pointer overflow-hidden group"
+            >
+              {/* Subtle tick ruler */}
+              <div
+                className="absolute inset-0 opacity-20 pointer-events-none"
+                style={{
+                  backgroundImage:
+                    "repeating-linear-gradient(to right, #64748b 0px, #64748b 1px, transparent 1px, transparent 40px)",
+                }}
+              />
+
+              {/* Active In..Out Trim Range */}
+              <div
+                className="absolute top-0 bottom-0 bg-cyan-500/15 border-x border-cyan-400/50 pointer-events-none"
+                style={{
+                  left: `${inPct}%`,
+                  width: `${Math.max(0, outPct - inPct)}%`,
+                }}
+              />
+
+              {/* Played Progress Fill */}
+              <div
+                className="absolute top-0 bottom-0 left-0 bg-gradient-to-r from-cyan-500/35 to-emerald-400/45 pointer-events-none"
+                style={{ width: `${pct}%` }}
+              />
+
+              {/* Playhead Needle */}
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_#22d3ee] pointer-events-none"
+                style={{ left: `${pct}%` }}
+              >
+                <div className="w-2.5 h-2.5 -ml-[4px] -mt-[1px] bg-cyan-300 rotate-45 rounded-[1px]" />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
