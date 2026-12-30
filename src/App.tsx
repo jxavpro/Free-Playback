@@ -96,6 +96,15 @@ export const App: React.FC = () => {
         store.toggleFreeze();
       } else if (e.key === "p" || e.key === "P") {
         store.togglePlay();
+      } else if (e.altKey && e.key === "3") {
+        e.preventDefault();
+        store.goToRemaining(30);
+      } else if (e.altKey && e.key === "2") {
+        e.preventDefault();
+        store.goToRemaining(20);
+      } else if (e.altKey && e.key === "1") {
+        e.preventDefault();
+        store.goToRemaining(10);
       }
     };
 

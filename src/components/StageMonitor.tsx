@@ -490,6 +490,26 @@ export const StageMonitor: React.FC = () => {
                   +5s <FastForward className="w-3 h-3" />
                 </button>
 
+                <div className="w-px h-3.5 bg-[#252f44] mx-1" />
+
+                {/* Classic Broadcast Go To 30 / 20 / 10 Seconds Remaining */}
+                {([30, 20, 10] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    onClick={() => seekActiveVideo(Math.max(inPt, outPt - sec))}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border transition ${
+                      sec === 10
+                        ? "bg-rose-500/15 hover:bg-rose-500/30 border-rose-500/40 text-rose-300"
+                        : sec === 20
+                        ? "bg-amber-500/15 hover:bg-amber-500/30 border-amber-500/40 text-amber-300"
+                        : "bg-cyan-500/15 hover:bg-cyan-500/30 border-cyan-500/40 text-cyan-300"
+                    }`}
+                    title={`Go to ${sec}s remaining (Alt+${sec / 10})`}
+                  >
+                    Go {sec}
+                  </button>
+                ))}
+
                 {primaryEntry && activeColumn && (
                   <>
                     <div className="w-px h-3.5 bg-[#252f44] mx-1" />

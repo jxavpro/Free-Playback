@@ -333,6 +333,7 @@ interface ShowStore {
   setCueElapsed: (sec: number) => void;
   setActiveVideoTiming: (timeSec: number, durationSec: number) => void;
   seekActiveVideo: (timeSec: number) => void;
+  goToRemaining: (secondsRemaining: number) => void;
   setFps: (fps: number) => void;
 
   // Layers
@@ -564,6 +565,26 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       seekRequest: { seq: (s.seekRequest?.seq ?? 0) + 1, timeSec: clamped },
     }));
     get().syncOutputsNow();
+  },
+  goToRemaining: (secondsRemaining) => {
+    const s = get();
+    const activeCol = s.columns.find((c) => c.id === s.activeColumnId);
+    let inPt = 0;
+    let outPt = Math.max(0.1, s.activeVideoDuration || 60);
+    if (activeCol) {
+      for (const l of s.layers) {
+        const clip = activeCol.clips[l.id];
+        if (clip && clip.kind !== "empty") {
+          inPt = Math.min(outPt, clip.inPoint || 0);
+          if (clip.outPoint > inPt) {
+            outPt = Math.min(outPt, clip.outPoint);
+          }
+          if (clip.kind === "video") break;
+        }
+      }
+    }
+    const target = Math.max(inPt, outPt - secondsRemaining);
+    s.seekActiveVideo(target);
   },
   setFps: (fps) => set({ fps }),
 
@@ -1125,6 +1146,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       if (state.isPlaying) state.togglePlay();
     } else if (norm === "/transport/stop") {
       state.stopPlayback();
+    } else if (norm === "/transport/goto30") {
+      state.goToRemaining(30);
+    } else if (norm === "/transport/goto20") {
+      state.goToRemaining(20);
+    } else if (norm === "/transport/goto10") {
+      state.goToRemaining(10);
     } else if (norm === "/master/blackout") {
       const val = args[0];
       if (typeof val === "number") {
