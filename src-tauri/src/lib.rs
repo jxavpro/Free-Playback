@@ -1,10 +1,12 @@
 mod artnet;
+mod decklink;
 mod displays;
 mod media_engine;
 mod osc;
 mod video_io;
 
 use artnet::ArtNetState;
+use decklink::DeckLinkState;
 use osc::OscServerState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -14,6 +16,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(OscServerState::default())
         .manage(ArtNetState::default())
+        .manage(DeckLinkState::default())
         .invoke_handler(tauri::generate_handler![
             displays::list_monitors,
             displays::open_output_window,
@@ -28,6 +31,10 @@ pub fn run() {
             artnet::stop_artnet_server,
             artnet::get_artnet_status,
             artnet::send_artnet_dmx,
+            decklink::get_decklink_status,
+            decklink::start_decklink_output,
+            decklink::stop_decklink_output,
+            decklink::push_decklink_frame,
             video_io::get_video_io_capabilities,
             media_engine::get_media_engine_status,
             media_engine::probe_media_file,

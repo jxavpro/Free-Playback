@@ -1,5 +1,7 @@
 import type {
   ArtNetStatus,
+  DeckLinkConfig,
+  DeckLinkStatus,
   MediaEngineStatus,
   MediaProbeResult,
   MonitorInfo,
@@ -318,4 +320,69 @@ export async function transcodeToProxy(inputPath: string): Promise<string | null
   }
   return null;
 }
+
+// --- Blackmagic DeckLink SDI / HDMI Card Support ---
+export async function getDeckLinkStatus(): Promise<DeckLinkStatus> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<DeckLinkStatus>("get_decklink_status");
+  }
+  return {
+    runtimeDetected: false,
+    runtimePath: null,
+    ffmpegDecklinkCompiled: false,
+    devices: [
+      {
+        id: "decklink-sim-0",
+        index: 0,
+        name: "DeckLink Duo 2 (1) — SDI Fill + Key Pair",
+        supportsKeyAndFill: true,
+        supports4k: false,
+        detectedVia: "Preview Mode (Install Desktop Video on Win 11 / macOS)",
+      },
+      {
+        id: "decklink-sim-1",
+        index: 1,
+        name: "DeckLink 8K Pro (1) — 12G-SDI",
+        supportsKeyAndFill: true,
+        supports4k: true,
+        detectedVia: "Preview Mode (Install Desktop Video on Win 11 / macOS)",
+      },
+    ],
+    active: false,
+    activeConfig: {
+      deviceName: "DeckLink Duo 2 (1) — SDI Fill + Key Pair",
+      format: "1080p59.94",
+      pixelFormat: "uyvy422",
+      keyMode: "external",
+      audioChannels: 2,
+    },
+    statusMessage: "Standby — Install Blackmagic Desktop Video on Windows 11 / macOS for live SDI",
+  };
+}
+
+export async function startDeckLinkOutput(config: DeckLinkConfig): Promise<DeckLinkStatus> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<DeckLinkStatus>("start_decklink_output", { config });
+  }
+  const current = await getDeckLinkStatus();
+  return {
+    ...current,
+    active: true,
+    activeConfig: config,
+    statusMessage: `PREVIEW SDI → ${config.deviceName} (${config.format} • Key: ${config.keyMode})`,
+  };
+}
+
+export async function stopDeckLinkOutput(): Promise<DeckLinkStatus> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<DeckLinkStatus>("stop_decklink_output");
+  }
+  const current = await getDeckLinkStatus();
+  return {
+    ...current,
+    active: false,
+    statusMessage: "SDI Output Stopped",
+  };
+}
+
 

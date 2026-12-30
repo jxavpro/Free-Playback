@@ -19,6 +19,7 @@ import type { BlendMode, ClipItem, TestPatternType } from "../types/show";
 const BLEND_MODES: BlendMode[] = ["normal", "add", "screen", "multiply", "overlay"];
 
 const PATTERN_PRESETS: { pattern: TestPatternType; label: string }[] = [
+  { pattern: "lowerThird", label: "Lower Third (Alpha Key+Fill)" },
   { pattern: "gradient", label: "Aurora Stage Wash" },
   { pattern: "pulse", label: "Stinger Pulse" },
   { pattern: "smpte", label: "SMPTE Color Bars" },

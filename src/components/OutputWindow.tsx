@@ -159,6 +159,8 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
         layers: renderLayers,
         masterOpacity: s.masterOpacity * (outputCfg?.brightness ?? 1),
         blackout: s.blackout,
+        outputMode: outputCfg?.outputMode ?? "standard",
+        lumaKeyThreshold: outputCfg?.lumaKeyThreshold ?? 0,
         outputCornerPin: outputCfg?.cornerPin,
         outputSlice: outputCfg?.slice,
         outputEdgeBlend: outputCfg?.edgeBlend,
@@ -166,7 +168,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
         transitionProgress: rawProgress,
         showTestGrid: outputCfg?.showTestGrid,
         identifyText: outputCfg?.identifyOverlay
-          ? `${outputCfg.name.toUpperCase()} • ${canvas.width}×${canvas.height}`
+          ? `${outputCfg.name.toUpperCase()} [${(outputCfg.outputMode || "standard").toUpperCase()}] • ${canvas.width}×${canvas.height}`
           : null,
       });
     };

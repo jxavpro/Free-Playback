@@ -30,10 +30,14 @@ export const OutputManagerView: React.FC = () => {
   const artNetAddressInput = useShowStore((s) => s.artNetAddressInput);
   const videoIo = useShowStore((s) => s.videoIo);
   const mediaEngine = useShowStore((s) => s.mediaEngine);
+  const deckLinkStatus = useShowStore((s) => s.deckLinkStatus);
+  const deckLinkConfig = useShowStore((s) => s.deckLinkConfig);
+  const deckLinkError = useShowStore((s) => s.deckLinkError);
 
   const refreshMonitors = useShowStore((s) => s.refreshMonitors);
   const refreshSystemCapabilities = useShowStore((s) => s.refreshSystemCapabilities);
   const addOutput = useShowStore((s) => s.addOutput);
+  const createKeyFillPair = useShowStore((s) => s.createKeyFillPair);
   const removeOutput = useShowStore((s) => s.removeOutput);
   const updateOutput = useShowStore((s) => s.updateOutput);
   const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
@@ -50,6 +54,8 @@ export const OutputManagerView: React.FC = () => {
   const setArtNetAddressInput = useShowStore((s) => s.setArtNetAddressInput);
   const toggleArtNetServer = useShowStore((s) => s.toggleArtNetServer);
   const sendTestArtNetPacket = useShowStore((s) => s.sendTestArtNetPacket);
+  const updateDeckLinkConfig = useShowStore((s) => s.updateDeckLinkConfig);
+  const toggleDeckLinkOutput = useShowStore((s) => s.toggleDeckLinkOutput);
 
   const [artNetTargetIp, setArtNetTargetIp] = useState("127.0.0.1");
 
@@ -64,7 +70,7 @@ export const OutputManagerView: React.FC = () => {
               Detected Displays (HDMI / DisplayPort / USB-C)
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Assign any secondary monitor below for borderless fullscreen stage playback.
+              Assign any secondary monitor below for borderless fullscreen stage playback or dual-display Key + Fill.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -125,25 +131,35 @@ export const OutputManagerView: React.FC = () => {
         </div>
       </section>
 
-      {/* Section 2: Active Output Routing, Canvas Slicing & Edge Blending */}
+      {/* Section 2: Active Output Routing, Key & Fill (2 Displays), Canvas Slicing & Edge Blending */}
       <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
               <Radio className="w-4 h-4 text-emerald-400" />
-              Multi-Display Output Surfaces & Canvas Slicing
+              Multi-Display Output Surfaces (Key & Fill + Canvas Slicing)
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Slice a wide master canvas across multiple projectors or LED walls with GPU soft-edge blending.
+              Route independent Fill (RGB) + Key (Alpha Matte) across 2 displays for ATEM/Carbonite/E2 switchers, or slice a wide canvas.
             </p>
           </div>
-          <button
-            onClick={addOutput}
-            className="px-3 py-1.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Output Surface
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={createKeyFillPair}
+              className="px-3 py-1.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/50 text-indigo-200 text-xs font-semibold flex items-center gap-1.5 transition"
+              title="Configure Display 2 as RGB FILL and Display 3 as Alpha KEY Matte"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Setup Key + Fill Pair (2 Displays)
+            </button>
+            <button
+              onClick={addOutput}
+              className="px-3 py-1.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Output Surface
+            </button>
+          </div>
         </div>
 
         <div className="space-y-3">
@@ -163,7 +179,7 @@ export const OutputManagerView: React.FC = () => {
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                     <input
                       type="text"
                       value={out.name}
@@ -187,6 +203,30 @@ export const OutputManagerView: React.FC = () => {
                           #{m.index + 1}: {m.name} ({m.width}×{m.height})
                         </option>
                       ))}
+                    </select>
+
+                    {/* Signal Mode Selector: Standard / FILL / KEY / KEY Inverted */}
+                    <select
+                      value={out.outputMode}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        updateOutput(out.id, {
+                          outputMode: e.target.value as "standard" | "fill" | "key" | "keyInverted",
+                        })
+                      }
+                      className={`rounded px-2 py-1 text-xs font-bold border outline-none ${
+                        out.outputMode === "key" || out.outputMode === "keyInverted"
+                          ? "bg-slate-200 text-black border-white"
+                          : out.outputMode === "fill"
+                          ? "bg-indigo-500/25 text-indigo-200 border-indigo-400/60"
+                          : "bg-[#161c2a] text-slate-200 border-[#2a344b]"
+                      }`}
+                      title="Broadcast Output Signal Mode"
+                    >
+                      <option value="standard">Signal: Standard</option>
+                      <option value="fill">Signal: FILL (RGB)</option>
+                      <option value="key">Signal: KEY (Alpha Matte)</option>
+                      <option value="keyInverted">Signal: KEY (Inverted)</option>
                     </select>
                   </div>
 
@@ -318,6 +358,139 @@ export const OutputManagerView: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Section 2B: Blackmagic DeckLink SDI / HDMI Broadcast Card Support */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-rose-400" />
+              Blackmagic DeckLink / UltraStudio SDI Output (Dual-Link Key & Fill)
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Native Blackmagic Desktop Video detection with 3G/12G-SDI External Key (Dual-Link Fill + Key) and Internal Keying.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`px-2 py-1 rounded text-[10px] font-mono font-bold ${
+                deckLinkStatus?.runtimeDetected
+                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                  : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+              }`}
+            >
+              {deckLinkStatus?.runtimeDetected
+                ? "DESKTOP VIDEO DRIVER OK"
+                : "DESKTOP VIDEO NOT INSTALLED"}
+            </span>
+            <button
+              onClick={() => toggleDeckLinkOutput()}
+              className={`px-3 py-1.5 rounded text-xs font-bold transition ${
+                deckLinkStatus?.active
+                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  : "bg-emerald-500 hover:bg-emerald-400 text-[#03140c]"
+              }`}
+            >
+              {deckLinkStatus?.active ? "STOP SDI OUTPUT" : "START SDI OUTPUT"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              DeckLink Device
+            </span>
+            <select
+              value={deckLinkConfig.deviceName}
+              onChange={(e) => updateDeckLinkConfig({ deviceName: e.target.value })}
+              className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1.5 text-xs text-slate-100 outline-none"
+            >
+              {(deckLinkStatus?.devices?.length
+                ? deckLinkStatus.devices
+                : [
+                    {
+                      id: "default-0",
+                      name: deckLinkConfig.deviceName,
+                    },
+                  ]
+              ).map((d) => (
+                <option key={d.id} value={d.name}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              SDI Video Standard
+            </span>
+            <select
+              value={deckLinkConfig.format}
+              onChange={(e) => updateDeckLinkConfig({ format: e.target.value })}
+              className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1.5 text-xs text-slate-100 outline-none"
+            >
+              <option value="1080p59.94">1080p 59.94 (Broadcast)</option>
+              <option value="1080p60">1080p 60</option>
+              <option value="1080p30">1080p 30</option>
+              <option value="1080i59.94">1080i 59.94</option>
+              <option value="2160p30">2160p 30 (4K UHD)</option>
+              <option value="2160p60">2160p 60 (12G-SDI 4K)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              SDI Keying Mode
+            </span>
+            <select
+              value={deckLinkConfig.keyMode}
+              onChange={(e) =>
+                updateDeckLinkConfig({
+                  keyMode: e.target.value as "off" | "external" | "internal",
+                })
+              }
+              className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1.5 text-xs text-slate-100 outline-none"
+            >
+              <option value="external">External Key (Dual-Link Fill + Key SDI)</option>
+              <option value="internal">Internal Key (Alpha over SDI In)</option>
+              <option value="off">Off (Single SDI Fill)</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              Color Space / Pixel Format
+            </span>
+            <select
+              value={deckLinkConfig.pixelFormat}
+              onChange={(e) => updateDeckLinkConfig({ pixelFormat: e.target.value })}
+              className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-1.5 text-xs text-slate-100 outline-none"
+            >
+              <option value="uyvy422">8-bit YUV 4:2:2 (UYVY)</option>
+              <option value="yuv422p10">10-bit YUV 4:2:2 (v210)</option>
+              <option value="bgra">8-bit BGRA (Key + Fill Alpha)</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="mt-2.5 flex items-center justify-between text-[11px] font-mono bg-[#0b0e14] border border-[#202738] rounded px-3 py-1.5">
+          <span className={deckLinkError ? "text-rose-400" : "text-slate-300"}>
+            {deckLinkError || deckLinkStatus?.statusMessage || "Querying DeckLink hardware..."}
+          </span>
+          <span className="text-slate-500">
+            FFmpeg DeckLink:{" "}
+            <strong
+              className={
+                deckLinkStatus?.ffmpegDecklinkCompiled ? "text-emerald-400" : "text-slate-400"
+              }
+            >
+              {deckLinkStatus?.ffmpegDecklinkCompiled ? "ENABLED" : "STANDBY"}
+            </strong>
+          </span>
         </div>
       </section>
 

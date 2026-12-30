@@ -12,7 +12,10 @@ export type TestPatternType =
   | "alignment"
   | "gradient"
   | "pulse"
-  | "timecode";
+  | "timecode"
+  | "lowerThird";
+
+export type OutputSignalMode = "standard" | "fill" | "key" | "keyInverted";
 
 export type BlendMode = "normal" | "add" | "multiply" | "screen" | "overlay";
 
@@ -115,12 +118,41 @@ export interface OutputConfig {
   enabled: boolean;
   fullscreen: boolean;
   alwaysOnTop: boolean;
+  outputMode: OutputSignalMode;
+  lumaKeyThreshold: number; // 0 = true alpha channel, >0 = derive key from luminance
   cornerPin: CornerPin;
   slice: CanvasSlice;
   edgeBlend: EdgeBlend;
   showTestGrid: boolean;
   identifyOverlay: boolean;
   brightness: number;
+}
+
+export interface DeckLinkDeviceInfo {
+  id: string;
+  index: number;
+  name: string;
+  supportsKeyAndFill: boolean;
+  supports4k: boolean;
+  detectedVia: string;
+}
+
+export interface DeckLinkConfig {
+  deviceName: string;
+  format: string;
+  pixelFormat: string;
+  keyMode: "off" | "external" | "internal";
+  audioChannels: number;
+}
+
+export interface DeckLinkStatus {
+  runtimeDetected: boolean;
+  runtimePath: string | null;
+  ffmpegDecklinkCompiled: boolean;
+  devices: DeckLinkDeviceInfo[];
+  active: boolean;
+  activeConfig: DeckLinkConfig;
+  statusMessage: string;
 }
 
 export interface OscStatus {

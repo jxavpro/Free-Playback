@@ -464,6 +464,52 @@ export const InspectorPanel: React.FC = () => {
 
             <div className="text-xs font-semibold text-slate-100">{selectedOutput.name}</div>
 
+            {/* Key & Fill Signal Mode */}
+            <div className="space-y-2 pt-1">
+              <label className="block space-y-1">
+                <span className="text-[10px] text-slate-400">Output Signal Mode (Key / Fill)</span>
+                <select
+                  value={selectedOutput.outputMode}
+                  onChange={(e) =>
+                    updateOutput(selectedOutput.id, {
+                      outputMode: e.target.value as "standard" | "fill" | "key" | "keyInverted",
+                    })
+                  }
+                  className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="standard">Standard (Full Composite)</option>
+                  <option value="fill">FILL Output (RGB Video)</option>
+                  <option value="key">KEY Output (Alpha Matte)</option>
+                  <option value="keyInverted">KEY Output (Inverted Alpha)</option>
+                </select>
+              </label>
+
+              {(selectedOutput.outputMode === "key" ||
+                selectedOutput.outputMode === "keyInverted") && (
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>Luma Key Threshold (0 = Alpha)</span>
+                    <span className="font-mono text-slate-200">
+                      {Math.round(selectedOutput.lumaKeyThreshold * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.6}
+                    step={0.01}
+                    value={selectedOutput.lumaKeyThreshold}
+                    onChange={(e) =>
+                      updateOutput(selectedOutput.id, {
+                        lumaKeyThreshold: parseFloat(e.target.value),
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+              )}
+            </div>
+
             <button
               onClick={toggleCornerPinHandles}
               className={`w-full py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1.5 border transition ${

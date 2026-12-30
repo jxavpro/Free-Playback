@@ -355,6 +355,45 @@ export class MediaPool {
       ctx.font = "bold 46px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(label.toUpperCase(), w / 2, h / 2 + 16);
+    } else if (pattern === "lowerThird") {
+      // Transparent-background broadcast Lower Third for testing Key & Fill output!
+      ctx.clearRect(0, 0, w, h);
+      const slide = Math.min(1, (t % 12) * 2.5);
+      const ease = 1 - Math.pow(1 - slide, 3);
+      const boxX = 72 - (1 - ease) * 140;
+      const boxY = h - 188;
+      const boxW = 680;
+      const boxH = 112;
+
+      // Soft translucent backing bar (creates smooth linear gray in Key matte)
+      const grad = ctx.createLinearGradient(boxX, boxY, boxX + boxW, boxY);
+      grad.addColorStop(0, "rgba(10, 16, 28, 0.96)");
+      grad.addColorStop(0.75, "rgba(14, 24, 42, 0.88)");
+      grad.addColorStop(1, "rgba(14, 24, 42, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+
+      // Solid cyan accent pillar (100% white in Key matte)
+      ctx.fillStyle = "#22d3ee";
+      ctx.fillRect(boxX, boxY, 10, boxH);
+
+      // Top live badge
+      ctx.fillStyle = "#f43f5e";
+      ctx.fillRect(boxX + 28, boxY + 14, 62, 22);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 14px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("LIVE", boxX + 59, boxY + 30);
+
+      // Speaker Name & Title
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 34px system-ui, sans-serif";
+      ctx.fillText(label || "ALEX RIVERA", boxX + 28, boxY + 72);
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "600 18px monospace";
+      ctx.fillText(`TECHNICAL DIRECTOR • ${timecode}`, boxX + 28, boxY + 98);
     } else {
       // Live Timecode Burn-In
       ctx.fillStyle = "#07090f";

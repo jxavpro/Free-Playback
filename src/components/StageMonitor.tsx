@@ -25,6 +25,8 @@ export const StageMonitor: React.FC = () => {
   const freeze = useShowStore((s) => s.freeze);
   const showSafeGuides = useShowStore((s) => s.showSafeGuides);
   const showCornerPinHandles = useShowStore((s) => s.showCornerPinHandles);
+  const stagePreviewMode = useShowStore((s) => s.stagePreviewMode);
+  const setStagePreviewMode = useShowStore((s) => s.setStagePreviewMode);
   const toggleSafeGuides = useShowStore((s) => s.toggleSafeGuides);
   const toggleCornerPinHandles = useShowStore((s) => s.toggleCornerPinHandles);
   const updateLayer = useShowStore((s) => s.updateLayer);
@@ -158,6 +160,7 @@ export const StageMonitor: React.FC = () => {
         layers: renderLayers,
         masterOpacity: state.masterOpacity,
         blackout: state.blackout,
+        outputMode: state.stagePreviewMode,
         transitionType: rawProgress < 1 ? transType : undefined,
         transitionProgress: rawProgress,
       });
@@ -191,9 +194,9 @@ export const StageMonitor: React.FC = () => {
       <div className="h-8 px-3 bg-[#11151e] border-b border-[#1e2536] flex items-center justify-between text-[11px]">
         <div className="flex items-center gap-2">
           <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold tracking-wider text-[10px]">
-            PGM
+            {stagePreviewMode === "key" ? "KEY" : stagePreviewMode === "fill" ? "FILL" : "PGM"}
           </span>
-          <span className="font-semibold text-slate-200 truncate max-w-[260px]">
+          <span className="font-semibold text-slate-200 truncate max-w-[240px]">
             {activeColumn ? `${activeColumn.number} — ${activeColumn.name}` : "No Active Cue"}
           </span>
           {blackout && (
@@ -209,6 +212,31 @@ export const StageMonitor: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* PGM / FILL / KEY Preview Switcher */}
+          <div className="flex items-center bg-[#0a0d14] border border-[#232a3b] rounded p-0.5 text-[10px] font-bold">
+            {(
+              [
+                ["standard", "PGM"],
+                ["fill", "FILL"],
+                ["key", "KEY"],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                onClick={() => setStagePreviewMode(m)}
+                className={`px-1.5 py-0.5 rounded transition ${
+                  stagePreviewMode === m
+                    ? m === "key"
+                      ? "bg-slate-200 text-black"
+                      : "bg-cyan-500/25 text-cyan-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+                title={`Preview ${label} Signal`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <button
             onClick={toggleSafeGuides}
             className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 transition ${

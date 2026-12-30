@@ -4,6 +4,7 @@ import type {
   ClipColorGrade,
   CornerPin,
   EdgeBlend,
+  OutputSignalMode,
   TransitionType,
 } from "../types/show";
 
@@ -25,6 +26,8 @@ export interface CompositeFrameOptions {
   layers: RenderLayerInput[];
   masterOpacity: number;
   blackout: boolean;
+  outputMode?: OutputSignalMode;
+  lumaKeyThreshold?: number;
   outputCornerPin?: CornerPin;
   outputSlice?: CanvasSlice;
   outputEdgeBlend?: EdgeBlend;
@@ -75,11 +78,13 @@ uniform float uOpacity;
 uniform float uBrightness;
 uniform float uContrast;
 uniform float uSaturation;
-uniform float uWipeCutoff; // -1 = none, 0..1 = wipe progress
-uniform int uWipeDir;      // 0 = none, 1 = left, 2 = right
-uniform vec4 uSliceRect;   // (x, y, w, h) UV sub-region for multi-output canvas slicing
-uniform vec4 uEdgeBlend;   // (left, right, top, bottom) soft-edge feathering
-uniform float uEdgeGamma;  // soft-edge gamma curve (e.g. 2.2)
+uniform float uWipeCutoff;      // -1 = none, 0..1 = wipe progress
+uniform int uWipeDir;           // 0 = none, 1 = left, 2 = right
+uniform vec4 uSliceRect;        // (x, y, w, h) UV sub-region for multi-output canvas slicing
+uniform vec4 uEdgeBlend;        // (left, right, top, bottom) soft-edge feathering
+uniform float uEdgeGamma;       // soft-edge gamma curve (e.g. 2.2)
+uniform int uOutputMode;        // 0 = standard, 1 = fill, 2 = key (alpha matte), 3 = keyInverted
+uniform float uLumaKeyThreshold;// 0 = use true alpha channel, >0 = derive alpha from luminance
 
 void main() {
   if (uWipeDir == 1 && vUv.x > uWipeCutoff) discard;
@@ -108,8 +113,26 @@ void main() {
   if (uEdgeBlend.w > 0.001) edgeMask *= clamp((1.0 - vUv.y) / uEdgeBlend.w, 0.0, 1.0);
   edgeMask = pow(edgeMask, max(uEdgeGamma, 0.1));
 
-  rgb *= edgeMask;
-  fragColor = vec4(clamp(rgb, 0.0, 1.0), color.a * uOpacity);
+  // Effective alpha for Key & Fill (supports both true RGBA alpha and optional Luma Key threshold)
+  float srcAlpha = color.a;
+  if (uLumaKeyThreshold > 0.001) {
+    float rawLuma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    srcAlpha *= smoothstep(uLumaKeyThreshold * 0.6, uLumaKeyThreshold, rawLuma);
+  }
+  float effectiveAlpha = clamp(srcAlpha * uOpacity * edgeMask, 0.0, 1.0);
+
+  if (uOutputMode == 2) {
+    // KEY OUTPUT: Linear grayscale alpha matte (white = opaque, black = transparent)
+    fragColor = vec4(vec3(effectiveAlpha), effectiveAlpha);
+  } else if (uOutputMode == 3) {
+    // INVERTED KEY OUTPUT
+    float inv = 1.0 - effectiveAlpha;
+    fragColor = vec4(vec3(inv), 1.0);
+  } else {
+    // STANDARD / FILL OUTPUT
+    rgb *= edgeMask;
+    fragColor = vec4(clamp(rgb, 0.0, 1.0), effectiveAlpha);
+  }
 }
 `;
 
@@ -263,6 +286,8 @@ export class CompositorEngine {
         "uSliceRect",
         "uEdgeBlend",
         "uEdgeGamma",
+        "uOutputMode",
+        "uLumaKeyThreshold",
       ];
       for (const n of names) {
         this.uniforms[n] = gl.getUniformLocation(program, n);
@@ -376,6 +401,14 @@ export class CompositorEngine {
       const homography = computeCornerPinMatrix(opts.outputCornerPin ?? layer.cornerPin);
       const slice = opts.outputSlice ?? { x: 0, y: 0, w: 1, h: 1 };
       const edge = opts.outputEdgeBlend ?? { left: 0, right: 0, top: 0, bottom: 0, gamma: 2.2 };
+      const modeInt =
+        opts.outputMode === "fill"
+          ? 1
+          : opts.outputMode === "key"
+          ? 2
+          : opts.outputMode === "keyInverted"
+          ? 3
+          : 0;
 
       gl.uniformMatrix3fv(this.uniforms.uHomography, false, homography);
       gl.uniform2f(this.uniforms.uScale, layer.scaleX, layer.scaleY);
@@ -390,6 +423,8 @@ export class CompositorEngine {
       gl.uniform4f(this.uniforms.uSliceRect, slice.x, slice.y, slice.w, slice.h);
       gl.uniform4f(this.uniforms.uEdgeBlend, edge.left, edge.right, edge.top, edge.bottom);
       gl.uniform1f(this.uniforms.uEdgeGamma, edge.gamma);
+      gl.uniform1i(this.uniforms.uOutputMode, modeInt);
+      gl.uniform1f(this.uniforms.uLumaKeyThreshold, opts.lumaKeyThreshold ?? 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
@@ -419,6 +454,8 @@ export class CompositorEngine {
       gl.uniform4f(this.uniforms.uSliceRect, 0, 0, 1, 1);
       gl.uniform4f(this.uniforms.uEdgeBlend, 0, 0, 0, 0);
       gl.uniform1f(this.uniforms.uEdgeGamma, 1.0);
+      gl.uniform1i(this.uniforms.uOutputMode, 0);
+      gl.uniform1f(this.uniforms.uLumaKeyThreshold, 0);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
 

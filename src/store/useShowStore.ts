@@ -9,11 +9,14 @@ import {
   type ClipItem,
   type CornerPin,
   type CueColumn,
+  type DeckLinkConfig,
+  type DeckLinkStatus,
   type Layer,
   type MediaEngineStatus,
   type MonitorInfo,
   type OscStatus,
   type OutputConfig,
+  type OutputSignalMode,
   type ShowFileData,
   type TestPatternType,
   type TransitionType,
@@ -24,14 +27,17 @@ import {
   broadcastOutputState,
   closeAllOutputs,
   closeOutputWindow,
+  getDeckLinkStatus,
   getMediaEngineStatus,
   getVideoIoCapabilities,
   listMonitors,
   openOutputWindow,
   sendArtNetDmx,
   startArtNetServer,
+  startDeckLinkOutput,
   startOscServer,
   stopArtNetServer,
+  stopDeckLinkOutput,
   stopOscServer,
 } from "../lib/tauriBridge";
 
@@ -229,6 +235,8 @@ function createInitialShow(): {
       enabled: false,
       fullscreen: true,
       alwaysOnTop: true,
+      outputMode: "standard",
+      lumaKeyThreshold: 0,
       cornerPin: structuredClone(DEFAULT_CORNER_PIN),
       slice: structuredClone(DEFAULT_SLICE),
       edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
@@ -267,6 +275,7 @@ interface ShowStore {
   freeze: boolean;
   showSafeGuides: boolean;
   showCornerPinHandles: boolean;
+  stagePreviewMode: OutputSignalMode;
   fps: number;
 
   // Multi-display Outputs
@@ -285,9 +294,12 @@ interface ShowStore {
   artNetAddressInput: number;
   lastDmxCueChannel: number;
 
-  // Video I/O (NDI/Spout/Syphon) & FFmpeg Engine
+  // Video I/O (NDI/Spout/Syphon), DeckLink SDI, & FFmpeg Engine
   videoIo: VideoIoCapabilities | null;
   mediaEngine: MediaEngineStatus | null;
+  deckLinkStatus: DeckLinkStatus | null;
+  deckLinkConfig: DeckLinkConfig;
+  deckLinkError: string | null;
 
   // Actions
   setActiveTab: (tab: WorkspaceTab) => void;
@@ -305,6 +317,7 @@ interface ShowStore {
   toggleFreeze: () => void;
   toggleSafeGuides: () => void;
   toggleCornerPinHandles: () => void;
+  setStagePreviewMode: (mode: OutputSignalMode) => void;
   setCueElapsed: (sec: number) => void;
   setFps: (fps: number) => void;
 
@@ -336,6 +349,7 @@ interface ShowStore {
   refreshMonitors: () => Promise<void>;
   refreshSystemCapabilities: () => Promise<void>;
   addOutput: () => void;
+  createKeyFillPair: () => void;
   removeOutput: (outputId: string) => Promise<void>;
   updateOutput: (outputId: string, patch: Partial<OutputConfig>) => void;
   resetOutputCornerPin: (outputId: string) => void;
@@ -343,6 +357,10 @@ interface ShowStore {
   toggleOutputLive: (outputId: string) => Promise<void>;
   toggleAllOutputs: () => Promise<void>;
   flashIdentifyOutputs: () => void;
+
+  // Blackmagic DeckLink SDI
+  updateDeckLinkConfig: (patch: Partial<DeckLinkConfig>) => void;
+  toggleDeckLinkOutput: () => Promise<void>;
 
   // OSC
   setOscPortInput: (port: number) => void;
@@ -392,6 +410,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   freeze: false,
   showSafeGuides: false,
   showCornerPinHandles: false,
+  stagePreviewMode: "standard",
   fps: 60,
 
   monitors: [],
@@ -417,10 +436,20 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   videoIo: null,
   mediaEngine: null,
+  deckLinkStatus: null,
+  deckLinkConfig: {
+    deviceName: "DeckLink Duo 2 (1) — SDI Fill + Key Pair",
+    format: "1080p59.94",
+    pixelFormat: "uyvy422",
+    keyMode: "external",
+    audioChannels: 2,
+  },
+  deckLinkError: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setShowName: (showName) => set({ showName }),
   setSelection: (selection) => set({ selection }),
+  setStagePreviewMode: (stagePreviewMode) => set({ stagePreviewMode }),
 
   triggerColumn: (columnId) => {
     const state = get();
@@ -683,11 +712,21 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   refreshSystemCapabilities: async () => {
     try {
-      const [videoIo, mediaEngine] = await Promise.all([
+      const [videoIo, mediaEngine, deckLinkStatus] = await Promise.all([
         getVideoIoCapabilities(),
         getMediaEngineStatus(),
+        getDeckLinkStatus(),
       ]);
-      set({ videoIo, mediaEngine });
+      set((s) => ({
+        videoIo,
+        mediaEngine,
+        deckLinkStatus,
+        deckLinkConfig:
+          deckLinkStatus.devices.length > 0 &&
+          !deckLinkStatus.devices.some((d) => d.name === s.deckLinkConfig.deviceName)
+            ? { ...s.deckLinkConfig, deviceName: deckLinkStatus.devices[0].name }
+            : s.deckLinkConfig,
+      }));
     } catch {
       // Ignore in headless environments
     }
@@ -704,6 +743,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         enabled: false,
         fullscreen: true,
         alwaysOnTop: true,
+        outputMode: "standard",
+        lumaKeyThreshold: 0,
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
         slice: structuredClone(DEFAULT_SLICE),
         edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
@@ -713,6 +754,75 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       };
       return { outputs: [...s.outputs, next] };
     });
+  },
+
+  createKeyFillPair: () => {
+    set((s) => {
+      const fillMon = Math.min(1, Math.max(0, s.monitors.length - 1));
+      const keyMon = Math.min(2, Math.max(0, s.monitors.length - 1));
+      const fillOut: OutputConfig = {
+        id: uid("fill"),
+        name: "FILL Output (RGB)",
+        monitorIndex: fillMon,
+        enabled: false,
+        fullscreen: true,
+        alwaysOnTop: true,
+        outputMode: "fill",
+        lumaKeyThreshold: 0,
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        slice: structuredClone(DEFAULT_SLICE),
+        edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
+        showTestGrid: false,
+        identifyOverlay: false,
+        brightness: 1,
+      };
+      const keyOut: OutputConfig = {
+        id: uid("key"),
+        name: "KEY Output (Alpha Matte)",
+        monitorIndex: keyMon,
+        enabled: false,
+        fullscreen: true,
+        alwaysOnTop: true,
+        outputMode: "key",
+        lumaKeyThreshold: 0,
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        slice: structuredClone(DEFAULT_SLICE),
+        edgeBlend: structuredClone(DEFAULT_EDGE_BLEND),
+        showTestGrid: false,
+        identifyOverlay: false,
+        brightness: 1,
+      };
+      return {
+        outputs: [fillOut, keyOut],
+        selection: { type: "output", outputId: keyOut.id },
+      };
+    });
+    get().syncOutputsNow();
+  },
+
+  updateDeckLinkConfig: (patch) => {
+    set((s) => ({
+      deckLinkConfig: { ...s.deckLinkConfig, ...patch },
+      deckLinkError: null,
+    }));
+  },
+
+  toggleDeckLinkOutput: async () => {
+    const { deckLinkStatus, deckLinkConfig } = get();
+    set({ deckLinkError: null });
+    try {
+      if (deckLinkStatus?.active) {
+        const next = await stopDeckLinkOutput();
+        set({ deckLinkStatus: next });
+      } else {
+        const next = await startDeckLinkOutput(deckLinkConfig);
+        set({ deckLinkStatus: next });
+      }
+    } catch (err) {
+      set({
+        deckLinkError: err instanceof Error ? err.message : String(err),
+      });
+    }
   },
 
   removeOutput: async (outputId) => {
