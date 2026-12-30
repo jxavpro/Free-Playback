@@ -106,6 +106,24 @@ export async function requestOutputSync(outputId: string): Promise<void> {
   }
 }
 
+export async function getLatestOutputState<T = unknown>(): Promise<T | null> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<T | null>("get_latest_output_state");
+  }
+  return null;
+}
+
+export async function resolveMediaSrcForWindow(
+  src?: string,
+  filePath?: string
+): Promise<string | undefined> {
+  if (filePath && isTauriRuntime()) {
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    return convertFileSrc(filePath);
+  }
+  return src;
+}
+
 export async function startOscServer(port: number): Promise<OscStatus> {
   if (isTauriRuntime()) {
     return tauriInvoke<OscStatus>("start_osc_server", { port });

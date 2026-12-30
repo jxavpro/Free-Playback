@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
 import { MediaPool, formatTimecode } from "../engine/MediaPool";
-import { isTauriRuntime, requestOutputSync } from "../lib/tauriBridge";
+import { getLatestOutputState, isTauriRuntime, requestOutputSync } from "../lib/tauriBridge";
 import type { CueColumn, Layer, OutputConfig } from "../types/show";
 
 interface SyncPayload {
@@ -19,8 +19,8 @@ interface SyncPayload {
 
 /**
  * Fullscreen OutputWindow rendered on secondary HDMI / DisplayPort monitors.
- * Receives real-time state updates from the main console via Tauri events and BroadcastChannel,
- * and actively requests an initial sync handshake on mount so it never stays black.
+ * Immediately pulls cached state from Rust (getLatestOutputState) on mount,
+ * and subscribes to live Tauri events + BroadcastChannel for frame-accurate updates.
  */
 export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -54,6 +54,11 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
     let unlisten: (() => void) | null = null;
     const pingConsole = () => {
       channel?.postMessage({ type: "ready", outputId });
+      getLatestOutputState<SyncPayload>()
+        .then((cached) => {
+          if (cached) applyState(cached);
+        })
+        .catch(() => {});
       requestOutputSync(outputId).catch(() => {});
     };
 

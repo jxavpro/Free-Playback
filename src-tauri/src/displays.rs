@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use std::sync::Mutex;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder,
+};
+
+#[derive(Default)]
+pub struct OutputSyncState {
+    latest: Mutex<Option<serde_json::Value>>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,8 +80,9 @@ pub fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
 }
 
 /// Open or reposition a borderless fullscreen output window on a specific monitor.
+/// MUST be `async fn` so WebView2 window creation on Windows 11 never deadlocks the UI thread!
 #[tauri::command]
-pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<String, String> {
+pub async fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<String, String> {
     let label = format!("output-{}", req.output_id);
 
     let monitors = list_monitors(app.clone())?;
@@ -95,10 +105,17 @@ pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<Stri
         return Ok(label);
     }
 
-    let url = WebviewUrl::App(format!("index.html?mode=output&outputId={}", req.output_id).into());
+    // Use clean "index.html" path (avoid query string encoding issues in Tauri v2 production asset resolver)
+    // and inject output mode + outputId via initialization_script before any JS executes.
+    let url = WebviewUrl::App("index.html".into());
     let title = req
         .title
         .unwrap_or_else(|| format!("Free-Playback Output — {}", target_monitor.name));
+
+    let id_json = serde_json::to_string(&req.output_id).unwrap_or_else(|_| "\"main-stage\"".into());
+    let init_script = format!(
+        "window.__FPB_OUTPUT_MODE__ = true; window.__FPB_OUTPUT_ID__ = {id_json};"
+    );
 
     let scale = target_monitor.scale_factor.max(1.0);
     let logical_x = (target_monitor.x as f64) / scale;
@@ -106,9 +123,9 @@ pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<Stri
     let logical_w = (target_monitor.width as f64) / scale;
     let logical_h = (target_monitor.height as f64) / scale;
 
-    // Position directly on the target HDMI/DP display at creation time for Windows 11 reliability
     let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(title)
+        .initialization_script(&init_script)
         .position(logical_x, logical_y)
         .inner_size(logical_w, logical_h)
         .decorations(!req.fullscreen)
@@ -133,7 +150,7 @@ pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<Stri
 
 /// Close a specific output window by output_id.
 #[tauri::command]
-pub fn close_output_window(app: AppHandle, output_id: String) -> Result<(), String> {
+pub async fn close_output_window(app: AppHandle, output_id: String) -> Result<(), String> {
     let label = format!("output-{output_id}");
     if let Some(win) = app.get_webview_window(&label) {
         win.close()
@@ -144,7 +161,7 @@ pub fn close_output_window(app: AppHandle, output_id: String) -> Result<(), Stri
 
 /// Close every active output window.
 #[tauri::command]
-pub fn close_all_outputs(app: AppHandle) -> Result<usize, String> {
+pub async fn close_all_outputs(app: AppHandle) -> Result<usize, String> {
     let mut closed = 0usize;
     for (label, win) in app.webview_windows() {
         if label.starts_with("output-") {
@@ -165,11 +182,26 @@ pub fn list_open_outputs(app: AppHandle) -> Vec<String> {
         .collect()
 }
 
-/// Broadcast synchronized playback & compositor state to all output windows.
+/// Broadcast synchronized playback & compositor state to all output windows AND cache it in Rust.
 #[tauri::command]
-pub fn broadcast_output_state(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
+pub fn broadcast_output_state(
+    app: AppHandle,
+    sync_state: State<'_, OutputSyncState>,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    if let Ok(mut guard) = sync_state.latest.lock() {
+        *guard = Some(payload.clone());
+    }
     app.emit("output-state-sync", payload)
         .map_err(|e| format!("Failed to emit output-state-sync: {e}"))
+}
+
+/// Direct pull command so newly opened Output Windows get the latest show state immediately on mount.
+#[tauri::command]
+pub fn get_latest_output_state(
+    sync_state: State<'_, OutputSyncState>,
+) -> Option<serde_json::Value> {
+    sync_state.latest.lock().ok().and_then(|g| g.clone())
 }
 
 /// Called by newly mounted Output Windows to request an immediate state sync from the main console.

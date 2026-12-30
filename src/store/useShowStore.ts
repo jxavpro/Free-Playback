@@ -950,6 +950,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         };
       });
     } else {
+      // Seed Rust OutputSyncState BEFORE spawning the window so frame 1 renders immediately
+      get().syncOutputsNow();
       await openOutputWindow({
         outputId: out.id,
         monitorIndex: out.monitorIndex,

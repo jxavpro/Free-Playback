@@ -11,10 +11,14 @@ import { useShowStore } from "./store/useShowStore";
 import { isTauriRuntime } from "./lib/tauriBridge";
 
 export const App: React.FC = () => {
-  // Check if this window was launched as a dedicated fullscreen Output Display
+  // Detect dedicated fullscreen Output Display via Rust initialization_script OR URL query param
+  const winGlobals = window as unknown as {
+    __FPB_OUTPUT_MODE__?: boolean;
+    __FPB_OUTPUT_ID__?: string;
+  };
   const params = new URLSearchParams(window.location.search);
-  const mode = params.get("mode");
-  const outputId = params.get("outputId") || "main-stage";
+  const isOutputMode = winGlobals.__FPB_OUTPUT_MODE__ === true || params.get("mode") === "output";
+  const outputId = winGlobals.__FPB_OUTPUT_ID__ || params.get("outputId") || "main-stage";
 
   const activeTab = useShowStore((s) => s.activeTab);
   const refreshMonitors = useShowStore((s) => s.refreshMonitors);
@@ -23,10 +27,12 @@ export const App: React.FC = () => {
   const handleArtNetDmx = useShowStore((s) => s.handleArtNetDmx);
 
   useEffect(() => {
-    if (mode === "output") return;
+    if (isOutputMode) return;
 
     refreshMonitors();
     refreshSystemCapabilities();
+    // Seed Rust's OutputSyncState immediately so any newly opened Output Window gets state on frame 1
+    useShowStore.getState().syncOutputsNow();
 
     // Global pro-AV keyboard shortcuts (disabled while typing in inputs)
     const onKeyDown = (e: KeyboardEvent) => {
@@ -110,9 +116,9 @@ export const App: React.FC = () => {
       unlistenArtNet?.();
       unlistenOutputReady?.();
     };
-  }, [mode, refreshMonitors, refreshSystemCapabilities, handleOscCommand, handleArtNetDmx]);
+  }, [isOutputMode, refreshMonitors, refreshSystemCapabilities, handleOscCommand, handleArtNetDmx]);
 
-  if (mode === "output") {
+  if (isOutputMode) {
     return <OutputWindow outputId={outputId} />;
   }
 
