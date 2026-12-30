@@ -1,4 +1,5 @@
 import type { ClipItem, TestPatternType } from "../types/show";
+import { audioEngine } from "./AudioEngine";
 
 export function formatTimecode(seconds: number, fps = 30): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -21,11 +22,28 @@ export function formatClockShort(seconds: number): string {
 interface PatternCanvasEntry {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
+  lastRenderMs: number;
+  lastSolidColor?: string;
+}
+
+function shouldSetCrossOrigin(url: string): boolean {
+  // NEVER set crossOrigin="anonymous" on Tauri asset protocol, blob:, or data: URLs —
+  // WebView2 on Windows 11 blocks local video/WebGL upload if CORS is forced on local asset URLs.
+  if (
+    url.startsWith("blob:") ||
+    url.startsWith("data:") ||
+    url.startsWith("asset:") ||
+    url.startsWith("http://asset.localhost") ||
+    url.startsWith("https://asset.localhost")
+  ) {
+    return false;
+  }
+  return url.startsWith("http://") || url.startsWith("https://");
 }
 
 /**
  * MediaPool owns decoded HTMLVideoElements, HTMLImageElements, live camera streams,
- * and animated procedural test pattern canvases for real-time GPU upload.
+ * and throttled procedural test pattern canvases for smooth 60fps GPU upload.
  */
 export class MediaPool {
   private videos = new Map<string, HTMLVideoElement>();
@@ -34,17 +52,23 @@ export class MediaPool {
   private cameraVideo: HTMLVideoElement | null = null;
   private cameraStream: MediaStream | null = null;
   private cameraInitializing = false;
+  private isOutputWindow: boolean;
+
+  constructor(opts?: { isOutputWindow?: boolean }) {
+    this.isOutputWindow = !!opts?.isOutputWindow;
+  }
 
   getSourceElement(
     clip: ClipItem,
     timeSec: number,
     isPlaying: boolean,
-    masterTimecode: string
+    masterTimecode: string,
+    layerId = "layer-bg"
   ): TexImageSource | null {
     if (clip.kind === "empty") return null;
 
     if (clip.kind === "video" && clip.src) {
-      return this.getOrCreateVideo(clip, isPlaying);
+      return this.getOrCreateVideo(clip, isPlaying, layerId);
     }
 
     if (clip.kind === "image" && clip.src) {
@@ -72,26 +96,43 @@ export class MediaPool {
     return null;
   }
 
-  private getOrCreateVideo(clip: ClipItem, isPlaying: boolean): HTMLVideoElement | null {
+  private getOrCreateVideo(
+    clip: ClipItem,
+    isPlaying: boolean,
+    layerId: string
+  ): HTMLVideoElement | null {
     const key = `${clip.id}::${clip.src}`;
     let video = this.videos.get(key);
     if (!video) {
       video = document.createElement("video");
+      if (shouldSetCrossOrigin(clip.src!)) {
+        video.crossOrigin = "anonymous";
+      }
       video.src = clip.src!;
-      video.crossOrigin = "anonymous";
       video.playsInline = true;
       video.preload = "auto";
-      video.muted = clip.volume <= 0.001;
-      video.volume = Math.max(0, Math.min(1, clip.volume));
-      video.playbackRate = clip.playbackRate || 1;
       video.loop = clip.loopMode === "loop";
+      video.playbackRate = clip.playbackRate || 1;
+      // Mute output windows so audio is routed cleanly once from the AudioEngine (zero echo)
+      video.muted = this.isOutputWindow ? true : clip.volume <= 0.001;
+      video.volume = this.isOutputWindow ? 0 : 1;
       this.videos.set(key, video);
+
+      if (!this.isOutputWindow) {
+        audioEngine.attachMediaElement(video, layerId, clip.volume);
+      }
     }
 
     video.loop = clip.loopMode === "loop";
-    video.playbackRate = Math.max(0.25, Math.min(2, clip.playbackRate || 1));
-    video.volume = Math.max(0, Math.min(1, clip.volume));
-    video.muted = clip.volume <= 0.001;
+    const rate = Math.max(0.25, Math.min(2, clip.playbackRate || 1));
+    if (video.playbackRate !== rate) video.playbackRate = rate;
+
+    if (this.isOutputWindow) {
+      if (!video.muted) video.muted = true;
+    } else {
+      video.muted = clip.volume <= 0.001;
+      audioEngine.attachMediaElement(video, layerId, clip.volume);
+    }
 
     // Enforce In/Out trim points
     const inPt = Math.max(0, clip.inPoint || 0);
@@ -111,7 +152,6 @@ export class MediaPool {
 
     if (isPlaying && video.paused && video.readyState >= 2) {
       video.play().catch(() => {
-        // Autoplay policy fallback: mute and retry
         if (video) {
           video.muted = true;
           video.play().catch(() => {});
@@ -149,7 +189,9 @@ export class MediaPool {
     let img = this.images.get(key);
     if (!img) {
       img = new Image();
-      img.crossOrigin = "anonymous";
+      if (shouldSetCrossOrigin(clip.src!)) {
+        img.crossOrigin = "anonymous";
+      }
       img.src = clip.src!;
       this.images.set(key, img);
     }
@@ -180,24 +222,27 @@ export class MediaPool {
     return null;
   }
 
-  private getPatternCanvas(key: string, width = 1280, height = 720): PatternCanvasEntry {
+  private getPatternCanvas(key: string, width = 960, height = 540): PatternCanvasEntry {
     let entry = this.patterns.get(key);
     if (!entry) {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d")!;
-      entry = { canvas, ctx };
+      entry = { canvas, ctx, lastRenderMs: 0 };
       this.patterns.set(key, entry);
     }
     return entry;
   }
 
   private renderSolid(id: string, color: string): HTMLCanvasElement {
-    const { canvas, ctx } = this.getPatternCanvas(`solid-${id}`, 64, 64);
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    return canvas;
+    const entry = this.getPatternCanvas(`solid-${id}`, 64, 64);
+    if (entry.lastSolidColor !== color) {
+      entry.ctx.fillStyle = color;
+      entry.ctx.fillRect(0, 0, entry.canvas.width, entry.canvas.height);
+      entry.lastSolidColor = color;
+    }
+    return entry.canvas;
   }
 
   private renderPattern(
@@ -207,7 +252,14 @@ export class MediaPool {
     timecode: string,
     label: string
   ): HTMLCanvasElement {
-    const { canvas, ctx } = this.getPatternCanvas(`pat-${id}-${pattern}`, 1280, 720);
+    const entry = this.getPatternCanvas(`pat-${id}-${pattern}`, 960, 540);
+    const now = performance.now();
+    // Throttle CPU Canvas2D procedural pattern redraws to ~30fps so GPU compositing stays silky smooth
+    if (entry.lastRenderMs > 0 && now - entry.lastRenderMs < 33) {
+      return entry.canvas;
+    }
+    entry.lastRenderMs = now;
+    const { canvas, ctx } = entry;
     const w = canvas.width;
     const h = canvas.height;
 

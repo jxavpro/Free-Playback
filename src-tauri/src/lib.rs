@@ -24,6 +24,7 @@ pub fn run() {
             displays::close_all_outputs,
             displays::list_open_outputs,
             displays::broadcast_output_state,
+            displays::request_output_sync,
             osc::start_osc_server,
             osc::stop_osc_server,
             osc::get_osc_status,

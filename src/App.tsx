@@ -3,6 +3,7 @@ import { TopBar } from "./components/TopBar";
 import { StageMonitor } from "./components/StageMonitor";
 import { DashboardGrid } from "./components/DashboardGrid";
 import { CueListView } from "./components/CueListView";
+import { AudioMixerView } from "./components/AudioMixerView";
 import { OutputManagerView } from "./components/OutputManagerView";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { OutputWindow } from "./components/OutputWindow";
@@ -60,9 +61,23 @@ export const App: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
 
-    // Subscribe to native Rust UDP OSC & Art-Net DMX512 events in Tauri desktop runtime
+    // Subscribe to native Rust UDP OSC, Art-Net DMX512, and Output Window ready handshakes
     let unlistenOsc: (() => void) | null = null;
     let unlistenArtNet: (() => void) | null = null;
+    let unlistenOutputReady: (() => void) | null = null;
+
+    const bc =
+      typeof BroadcastChannel !== "undefined"
+        ? new BroadcastChannel("free-playback-sync")
+        : null;
+    if (bc) {
+      bc.onmessage = (ev) => {
+        if (ev.data?.type === "ready") {
+          useShowStore.getState().syncOutputsNow();
+        }
+      };
+    }
+
     if (isTauriRuntime()) {
       import("@tauri-apps/api/event").then(({ listen }) => {
         listen<{ address: string; args: unknown[] }>("osc-command", (ev) => {
@@ -79,13 +94,21 @@ export const App: React.FC = () => {
         ).then((fn) => {
           unlistenArtNet = fn;
         });
+
+        listen<string>("output-window-ready", () => {
+          useShowStore.getState().syncOutputsNow();
+        }).then((fn) => {
+          unlistenOutputReady = fn;
+        });
       });
     }
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      bc?.close();
       unlistenOsc?.();
       unlistenArtNet?.();
+      unlistenOutputReady?.();
     };
   }, [mode, refreshMonitors, refreshSystemCapabilities, handleOscCommand, handleArtNetDmx]);
 
@@ -104,6 +127,7 @@ export const App: React.FC = () => {
 
           {activeTab === "dashboard" && <DashboardGrid />}
           {activeTab === "cuelist" && <CueListView />}
+          {activeTab === "audio" && <AudioMixerView />}
           {activeTab === "outputs" && <OutputManagerView />}
         </main>
 

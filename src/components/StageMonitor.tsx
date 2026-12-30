@@ -63,6 +63,7 @@ export const StageMonitor: React.FC = () => {
     let lastFrameTime = performance.now();
     let frameCount = 0;
     let fpsAccumulator = 0;
+    let tcAccumulator = 0;
     let clockSec = 0;
 
     const tick = (now: number) => {
@@ -83,7 +84,12 @@ export const StageMonitor: React.FC = () => {
 
       if (state.isPlaying) {
         clockSec += dt;
-        state.setCueElapsed((Date.now() - state.cueStartTimeMs) / 1000);
+        tcAccumulator += dt;
+        // Throttle React/Zustand timecode updates to 10Hz instead of 60Hz to prevent UI lag!
+        if (tcAccumulator >= 0.1) {
+          tcAccumulator = 0;
+          state.setCueElapsed((Date.now() - state.cueStartTimeMs) / 1000);
+        }
       }
 
       const currCol = state.columns.find((c) => c.id === state.activeColumnId);
@@ -99,7 +105,7 @@ export const StageMonitor: React.FC = () => {
           : Math.max(0, Math.min(1, transElapsed / transDur));
 
       const hasSolo = state.layers.some((l) => l.solo);
-      const tc = formatTimecode(state.cueElapsedSec, 30);
+      const tc = formatTimecode((Date.now() - state.cueStartTimeMs) / 1000, 30);
       const activeVideoKeys = new Set<string>();
       const renderLayers: RenderLayerInput[] = [];
 
@@ -116,7 +122,7 @@ export const StageMonitor: React.FC = () => {
           if (clip.kind === "video" && clip.src) {
             activeVideoKeys.add(`${clip.id}::${clip.src}`);
           }
-          const src = pool.getSourceElement(clip, clockSec, state.isPlaying, tc);
+          const src = pool.getSourceElement(clip, clockSec, state.isPlaying, tc, layer.id);
           if (!src) continue;
           renderLayers.push({
             id: `${col.id}-${layer.id}-${clip.id}`,

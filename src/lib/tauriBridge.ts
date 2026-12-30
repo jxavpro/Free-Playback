@@ -100,6 +100,12 @@ export async function broadcastOutputState(payload: unknown): Promise<void> {
   }
 }
 
+export async function requestOutputSync(outputId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await tauriInvoke<void>("request_output_sync", { outputId });
+  }
+}
+
 export async function startOscServer(port: number): Promise<OscStatus> {
   if (isTauriRuntime()) {
     return tauriInvoke<OscStatus>("start_osc_server", { port });

@@ -14,6 +14,8 @@ import {
   ListVideo,
   Tv2,
   Radio,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
 import { formatTimecode } from "../engine/MediaPool";
@@ -28,6 +30,7 @@ export const TopBar: React.FC = () => {
   const isPlaying = useShowStore((s) => s.isPlaying);
   const cueElapsedSec = useShowStore((s) => s.cueElapsedSec);
   const masterOpacity = useShowStore((s) => s.masterOpacity);
+  const masterMuted = useShowStore((s) => s.masterMuted);
   const blackout = useShowStore((s) => s.blackout);
   const freeze = useShowStore((s) => s.freeze);
   const outputActiveCount = useShowStore((s) => s.outputActiveCount);
@@ -38,6 +41,7 @@ export const TopBar: React.FC = () => {
   const goPrev = useShowStore((s) => s.goPrev);
   const goNext = useShowStore((s) => s.goNext);
   const setMasterOpacity = useShowStore((s) => s.setMasterOpacity);
+  const toggleMasterMute = useShowStore((s) => s.toggleMasterMute);
   const toggleBlackout = useShowStore((s) => s.toggleBlackout);
   const toggleFreeze = useShowStore((s) => s.toggleFreeze);
   const toggleAllOutputs = useShowStore((s) => s.toggleAllOutputs);
@@ -131,6 +135,21 @@ export const TopBar: React.FC = () => {
           Cue List
         </button>
         <button
+          onClick={() => setActiveTab("audio")}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
+            activeTab === "audio"
+              ? "bg-[#1e2638] text-cyan-300 shadow-sm"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          {masterMuted ? (
+            <VolumeX className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5 shrink-0" />
+          )}
+          Audio
+        </button>
+        <button
           onClick={() => setActiveTab("outputs")}
           className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition ${
             activeTab === "outputs"
@@ -139,7 +158,7 @@ export const TopBar: React.FC = () => {
           }`}
         >
           <Tv2 className="w-3.5 h-3.5 shrink-0" />
-          Outputs & OSC
+          Outputs & I/O
           {oscRunning && (
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
           )}
@@ -212,6 +231,23 @@ export const TopBar: React.FC = () => {
             {Math.round(masterOpacity * 100)}%
           </span>
         </div>
+
+        {/* Master Audio Mute */}
+        <button
+          onClick={toggleMasterMute}
+          className={`p-1.5 rounded border transition flex items-center justify-center ${
+            masterMuted
+              ? "bg-rose-600 border-rose-400 text-white"
+              : "bg-[#1a2030] border-[#263044] text-slate-300 hover:bg-[#232b40]"
+          }`}
+          title={masterMuted ? "Unmute Master Audio" : "Mute Master Audio"}
+        >
+          {masterMuted ? (
+            <VolumeX className="w-3.5 h-3.5" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+          )}
+        </button>
 
         {/* Freeze & Blackout */}
         <button

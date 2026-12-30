@@ -185,6 +185,15 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   return shader;
 }
 
+interface TextureCacheMeta {
+  tex: WebGLTexture;
+  lastSource: TexImageSource | null;
+  lastVideoTime: number;
+  lastWidth: number;
+  lastHeight: number;
+  lastUploadedMs: number;
+}
+
 /**
  * Hardware-accelerated WebGL2 multi-layer compositor with 4-point perspective
  * corner-pin warping, blend modes, color grading, and graceful 2D fallback.
@@ -195,7 +204,7 @@ export class CompositorEngine {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
-  private textures = new Map<string, WebGLTexture>();
+  private textures = new Map<string, TextureCacheMeta>();
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private overlayCanvas: HTMLCanvasElement | null = null;
   private overlayCtx: CanvasRenderingContext2D | null = null;
@@ -213,7 +222,9 @@ export class CompositorEngine {
     try {
       const gl = this.canvas.getContext("webgl2", {
         alpha: false,
-        antialias: true,
+        antialias: false, // Disable MSAA on fullscreen quad for maximum frame pacing
+        depth: false,
+        stencil: false,
         powerPreference: "high-performance",
         preserveDrawingBuffer: false,
       });
@@ -243,7 +254,6 @@ export class CompositorEngine {
           const v0 = gy / grid;
           const u1 = (gx + 1) / grid;
           const v1 = (gy + 1) / grid;
-          // Two triangles per cell (pos.x, pos.y, uv.x, uv.y)
           verts.push(
             u0, v0, u0, v0,
             u1, v0, u1, v0,
@@ -298,19 +308,85 @@ export class CompositorEngine {
     }
   }
 
-  private getOrCreateTexture(id: string): WebGLTexture {
+  private getOrCreateTexture(id: string): TextureCacheMeta {
     const gl = this.gl!;
-    let tex = this.textures.get(id);
-    if (!tex) {
-      tex = gl.createTexture()!;
+    let meta = this.textures.get(id);
+    if (!meta) {
+      const tex = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      this.textures.set(id, tex);
+      meta = {
+        tex,
+        lastSource: null,
+        lastVideoTime: -1,
+        lastWidth: 0,
+        lastHeight: 0,
+        lastUploadedMs: 0,
+      };
+      this.textures.set(id, meta);
     }
-    return tex;
+    return meta;
+  }
+
+  private uploadSourceIfChanged(meta: TextureCacheMeta, source: TexImageSource): boolean {
+    const gl = this.gl!;
+    let w = 0;
+    let h = 0;
+    let needsUpload = true;
+
+    if (source instanceof HTMLVideoElement) {
+      if (source.readyState < 2 || source.videoWidth === 0) return false;
+      w = source.videoWidth;
+      h = source.videoHeight;
+      // Only upload when a new decoded video frame is ready
+      if (meta.lastSource === source && meta.lastVideoTime === source.currentTime && meta.lastWidth === w) {
+        needsUpload = false;
+      } else {
+        meta.lastVideoTime = source.currentTime;
+      }
+    } else if (source instanceof HTMLImageElement) {
+      if (!source.complete || source.naturalWidth === 0) return false;
+      w = source.naturalWidth;
+      h = source.naturalHeight;
+      // Static image: upload once!
+      if (meta.lastSource === source && meta.lastWidth === w) {
+        needsUpload = false;
+      }
+    } else if (source instanceof HTMLCanvasElement) {
+      w = source.width;
+      h = source.height;
+      // Static solid canvas (64x64): upload once; animated canvas: throttle to ~30fps
+      const now = performance.now();
+      if (w <= 64 && h <= 64 && meta.lastSource === source) {
+        needsUpload = false;
+      } else if (meta.lastSource === source && meta.lastWidth === w && now - meta.lastUploadedMs < 32) {
+        needsUpload = false;
+      } else {
+        meta.lastUploadedMs = now;
+      }
+    }
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, meta.tex);
+
+    if (needsUpload) {
+      try {
+        if (meta.lastWidth === w && meta.lastHeight === h && w > 0) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          meta.lastWidth = w;
+          meta.lastHeight = h;
+        }
+        meta.lastSource = source;
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   private applyBlendMode(gl: WebGL2RenderingContext, mode: BlendMode) {
@@ -380,21 +456,8 @@ export class CompositorEngine {
       const alpha = layer.opacity * effectiveMaster;
       if (alpha <= 0.001) continue;
 
-      const tex = this.getOrCreateTexture(layer.id);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      try {
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          layer.source
-        );
-      } catch {
-        continue;
-      }
+      const meta = this.getOrCreateTexture(layer.id);
+      if (!this.uploadSourceIfChanged(meta, layer.source)) continue;
 
       this.applyBlendMode(gl, layer.blendMode);
 
@@ -432,9 +495,9 @@ export class CompositorEngine {
     // Optional calibration grid or Display Identify overlay
     if (opts.showTestGrid || opts.identifyText) {
       const overlay = this.renderOverlayTexture(w, h, !!opts.showTestGrid, opts.identifyText || null);
-      const tex = this.getOrCreateTexture("__overlay__");
+      const meta = this.getOrCreateTexture("__overlay__");
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.bindTexture(gl.TEXTURE_2D, meta.tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overlay);
       this.applyBlendMode(gl, "normal");
       gl.uniformMatrix3fv(
@@ -537,8 +600,8 @@ export class CompositorEngine {
 
   dispose() {
     if (this.gl) {
-      for (const tex of this.textures.values()) {
-        this.gl.deleteTexture(tex);
+      for (const meta of this.textures.values()) {
+        this.gl.deleteTexture(meta.tex);
       }
       this.textures.clear();
       if (this.program) this.gl.deleteProgram(this.program);

@@ -218,7 +218,7 @@ export interface TransportState {
   transitionProgress: number; // 0..1 when transitioning
 }
 
-export type WorkspaceTab = "dashboard" | "cuelist" | "outputs";
+export type WorkspaceTab = "dashboard" | "cuelist" | "audio" | "outputs";
 
 export interface ShowFileData {
   version: string;

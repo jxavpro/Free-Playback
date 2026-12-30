@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
 import { MediaPool, formatTimecode } from "../engine/MediaPool";
-import { isTauriRuntime } from "../lib/tauriBridge";
+import { isTauriRuntime, requestOutputSync } from "../lib/tauriBridge";
 import type { CueColumn, Layer, OutputConfig } from "../types/show";
 
 interface SyncPayload {
@@ -19,19 +19,23 @@ interface SyncPayload {
 
 /**
  * Fullscreen OutputWindow rendered on secondary HDMI / DisplayPort monitors.
- * Receives real-time state updates from the main console via Tauri events and BroadcastChannel.
+ * Receives real-time state updates from the main console via Tauri events and BroadcastChannel,
+ * and actively requests an initial sync handshake on mount so it never stays black.
  */
 export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<SyncPayload | null>(null);
   const transitionStartRef = useRef<number>(0);
+  const [synced, setSynced] = useState(false);
 
   useEffect(() => {
     const applyState = (payload: SyncPayload) => {
+      if (!payload || !Array.isArray(payload.columns)) return;
       if (stateRef.current?.activeColumnId !== payload.activeColumnId) {
         transitionStartRef.current = performance.now();
       }
       stateRef.current = payload;
+      setSynced(true);
     };
 
     // Listen via BroadcastChannel (browser preview + same-origin windows)
@@ -40,27 +44,48 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
         ? new BroadcastChannel("free-playback-sync")
         : null;
     if (channel) {
-      channel.onmessage = (ev) => applyState(ev.data as SyncPayload);
+      channel.onmessage = (ev) => {
+        if (ev.data?.type === "ready") return;
+        applyState(ev.data as SyncPayload);
+      };
     }
 
     // Listen via Tauri native event bus (desktop Windows 11 / macOS)
     let unlisten: (() => void) | null = null;
+    const pingConsole = () => {
+      channel?.postMessage({ type: "ready", outputId });
+      requestOutputSync(outputId).catch(() => {});
+    };
+
     if (isTauriRuntime()) {
       import("@tauri-apps/api/event").then(({ listen }) => {
         listen<SyncPayload>("output-state-sync", (ev) => {
           applyState(ev.payload);
         }).then((fn) => {
           unlisten = fn;
+          pingConsole();
         });
       });
+    } else {
+      pingConsole();
     }
 
-    // Resize canvas to native display pixels
+    // Keep requesting sync every 400ms until first state frame arrives
+    const syncRetry = window.setInterval(() => {
+      if (!stateRef.current) {
+        pingConsole();
+      } else {
+        window.clearInterval(syncRetry);
+      }
+    }, 400);
+
+    // Resize canvas to native display pixels (capped at 1920x1080 internal res for smooth 60fps)
     const handleResize = () => {
       if (!canvasRef.current) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvasRef.current.width = Math.max(640, Math.floor(window.innerWidth * dpr));
-      canvasRef.current.height = Math.max(360, Math.floor(window.innerHeight * dpr));
+      const w = Math.min(1920, Math.max(640, window.innerWidth));
+      const h = Math.min(1080, Math.max(360, window.innerHeight));
+      canvasRef.current.width = w;
+      canvasRef.current.height = h;
     };
     handleResize();
     window.addEventListener("resize", handleResize);
@@ -77,7 +102,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
     if (!canvas) return;
 
     const engine = new CompositorEngine(canvas);
-    const pool = new MediaPool();
+    const pool = new MediaPool({ isOutputWindow: true });
     let rafId = 0;
     let lastTime = performance.now();
     let clockSec = 0;
@@ -176,6 +201,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
     rafId = requestAnimationFrame(renderLoop);
 
     return () => {
+      window.clearInterval(syncRetry);
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("keydown", handleKey);
@@ -187,8 +213,15 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
   }, [outputId]);
 
   return (
-    <div className="w-screen h-screen bg-black overflow-hidden cursor-none select-none">
+    <div className="relative w-screen h-screen bg-black overflow-hidden cursor-none select-none">
       <canvas ref={canvasRef} className="w-full h-full block" />
+      {!synced && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="px-4 py-2 rounded bg-black/80 border border-cyan-500/40 text-cyan-300 font-mono text-xs">
+            FREE-PLAYBACK OUTPUT ({outputId}) — SYNCING WITH CONSOLE...
+          </div>
+        </div>
+      )}
     </div>
   );
 };

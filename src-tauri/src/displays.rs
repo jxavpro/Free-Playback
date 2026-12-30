@@ -100,11 +100,16 @@ pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<Stri
         .title
         .unwrap_or_else(|| format!("Free-Playback Output — {}", target_monitor.name));
 
-    let logical_w = (target_monitor.width as f64) / target_monitor.scale_factor.max(1.0);
-    let logical_h = (target_monitor.height as f64) / target_monitor.scale_factor.max(1.0);
+    let scale = target_monitor.scale_factor.max(1.0);
+    let logical_x = (target_monitor.x as f64) / scale;
+    let logical_y = (target_monitor.y as f64) / scale;
+    let logical_w = (target_monitor.width as f64) / scale;
+    let logical_h = (target_monitor.height as f64) / scale;
 
+    // Position directly on the target HDMI/DP display at creation time for Windows 11 reliability
     let builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(title)
+        .position(logical_x, logical_y)
         .inner_size(logical_w, logical_h)
         .decorations(!req.fullscreen)
         .always_on_top(req.always_on_top)
@@ -115,7 +120,7 @@ pub fn open_output_window(app: AppHandle, req: OpenOutputRequest) -> Result<Stri
         .build()
         .map_err(|e| format!("Failed to create output window '{label}': {e}"))?;
 
-    // Move to exact target display coordinates before entering fullscreen
+    // Explicitly apply physical position & size (critical when monitors have mixed DPI scaling on Windows 11)
     let _ = window.set_position(PhysicalPosition::new(target_monitor.x, target_monitor.y));
     let _ = window.set_size(PhysicalSize::new(target_monitor.width, target_monitor.height));
 
@@ -165,4 +170,11 @@ pub fn list_open_outputs(app: AppHandle) -> Vec<String> {
 pub fn broadcast_output_state(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
     app.emit("output-state-sync", payload)
         .map_err(|e| format!("Failed to emit output-state-sync: {e}"))
+}
+
+/// Called by newly mounted Output Windows to request an immediate state sync from the main console.
+#[tauri::command]
+pub fn request_output_sync(app: AppHandle, output_id: String) -> Result<(), String> {
+    app.emit("output-window-ready", output_id)
+        .map_err(|e| format!("Failed to emit output-window-ready: {e}"))
 }

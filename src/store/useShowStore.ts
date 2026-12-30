@@ -41,6 +41,12 @@ import {
   stopOscServer,
 } from "../lib/tauriBridge";
 
+import {
+  audioEngine,
+  type AudioOutputDevice,
+  type LayerAudioConfig,
+} from "../engine/AudioEngine";
+
 let idCounter = 100;
 const uid = (prefix: string) => `${prefix}-${++idCounter}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -358,9 +364,23 @@ interface ShowStore {
   toggleAllOutputs: () => Promise<void>;
   flashIdentifyOutputs: () => void;
 
+  // Audio Mixer & Output Routing
+  masterVolume: number;
+  masterMuted: boolean;
+  audioDevices: AudioOutputDevice[];
+  selectedAudioDeviceId: string;
+  layerAudio: Record<string, LayerAudioConfig>;
+
   // Blackmagic DeckLink SDI
   updateDeckLinkConfig: (patch: Partial<DeckLinkConfig>) => void;
   toggleDeckLinkOutput: () => Promise<void>;
+
+  // Audio Mixer Actions
+  setMasterVolume: (vol: number) => void;
+  toggleMasterMute: () => void;
+  refreshAudioDevices: () => Promise<void>;
+  selectAudioDevice: (deviceId: string) => Promise<void>;
+  updateLayerAudio: (layerId: string, patch: Partial<LayerAudioConfig>) => void;
 
   // OSC
   setOscPortInput: (port: number) => void;
@@ -445,6 +465,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     audioChannels: 2,
   },
   deckLinkError: null,
+
+  masterVolume: 1.0,
+  masterMuted: false,
+  audioDevices: [{ deviceId: "default", label: "System Default Audio Output" }],
+  selectedAudioDeviceId: "default",
+  layerAudio: {},
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setShowName: (showName) => set({ showName }),
@@ -823,6 +849,47 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         deckLinkError: err instanceof Error ? err.message : String(err),
       });
     }
+  },
+
+  setMasterVolume: (vol) => {
+    const safe = Math.max(0, Math.min(1.5, vol));
+    set({ masterVolume: safe });
+    audioEngine.setMaster(safe, get().masterMuted);
+  },
+
+  toggleMasterMute: () => {
+    const nextMuted = !get().masterMuted;
+    set({ masterMuted: nextMuted });
+    audioEngine.setMaster(get().masterVolume, nextMuted);
+  },
+
+  refreshAudioDevices: async () => {
+    const audioDevices = await audioEngine.enumerateOutputDevices();
+    set({ audioDevices });
+  },
+
+  selectAudioDevice: async (deviceId) => {
+    set({ selectedAudioDeviceId: deviceId });
+    await audioEngine.setOutputDevice(deviceId);
+  },
+
+  updateLayerAudio: (layerId, patch) => {
+    set((s) => {
+      const current = s.layerAudio[layerId] || {
+        gain: 1,
+        pan: 0,
+        muted: false,
+        solo: false,
+        channelMode: "stereo" as const,
+      };
+      const updated = { ...current, ...patch };
+      const nextMap = { ...s.layerAudio, [layerId]: updated };
+      const anySolo = Object.values(nextMap).some((c) => c.solo);
+      for (const [lid, cfg] of Object.entries(nextMap)) {
+        audioEngine.updateLayerAudio(lid, cfg, anySolo);
+      }
+      return { layerAudio: nextMap };
+    });
   },
 
   removeOutput: async (outputId) => {
