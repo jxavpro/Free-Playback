@@ -1,13 +1,16 @@
 mod artnet;
 mod decklink;
 mod displays;
+mod gpu_engine;
 mod media_engine;
+mod native_decoder;
 mod osc;
 mod video_io;
 
 use artnet::ArtNetState;
 use decklink::DeckLinkState;
 use displays::OutputSyncState;
+use gpu_engine::NativeGpuState;
 use osc::OscServerState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -30,6 +33,7 @@ pub fn run() {
         .manage(ArtNetState::default())
         .manage(DeckLinkState::default())
         .manage(OutputSyncState::default())
+        .manage(NativeGpuState::default())
         .invoke_handler(tauri::generate_handler![
             displays::list_monitors,
             displays::open_output_window,
@@ -39,6 +43,12 @@ pub fn run() {
             displays::broadcast_output_state,
             displays::get_latest_output_state,
             displays::request_output_sync,
+            gpu_engine::get_native_gpu_info,
+            gpu_engine::list_native_audio_devices,
+            gpu_engine::update_native_gpu_state,
+            gpu_engine::open_native_output,
+            gpu_engine::close_native_output,
+            gpu_engine::close_all_native_outputs,
             osc::start_osc_server,
             osc::stop_osc_server,
             osc::get_osc_status,

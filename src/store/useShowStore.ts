@@ -29,6 +29,7 @@ import {
   closeOutputWindow,
   getDeckLinkStatus,
   getMediaEngineStatus,
+  getNativeGpuInfo,
   getVideoIoCapabilities,
   listMonitors,
   openOutputWindow,
@@ -39,6 +40,7 @@ import {
   stopArtNetServer,
   stopDeckLinkOutput,
   stopOscServer,
+  type NativeGpuInfo,
 } from "../lib/tauriBridge";
 
 import {
@@ -303,9 +305,10 @@ interface ShowStore {
   artNetAddressInput: number;
   lastDmxCueChannel: number;
 
-  // Video I/O (NDI/Spout/Syphon), DeckLink SDI, & FFmpeg Engine
+  // Video I/O (NDI/Spout/Syphon), DeckLink SDI, Native Rust wgpu, & FFmpeg Engine
   videoIo: VideoIoCapabilities | null;
   mediaEngine: MediaEngineStatus | null;
+  nativeGpuInfo: NativeGpuInfo | null;
   deckLinkStatus: DeckLinkStatus | null;
   deckLinkConfig: DeckLinkConfig;
   deckLinkError: string | null;
@@ -469,6 +472,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   videoIo: null,
   mediaEngine: null,
+  nativeGpuInfo: null,
   deckLinkStatus: null,
   deckLinkConfig: {
     deviceName: "DeckLink Duo 2 (1) — SDI Fill + Key Pair",
@@ -817,15 +821,17 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   refreshSystemCapabilities: async () => {
     try {
-      const [videoIo, mediaEngine, deckLinkStatus] = await Promise.all([
+      const [videoIo, mediaEngine, deckLinkStatus, nativeGpuInfo] = await Promise.all([
         getVideoIoCapabilities(),
         getMediaEngineStatus(),
         getDeckLinkStatus(),
+        getNativeGpuInfo(),
       ]);
       set((s) => ({
         videoIo,
         mediaEngine,
         deckLinkStatus,
+        nativeGpuInfo,
         deckLinkConfig:
           deckLinkStatus.devices.length > 0 &&
           !deckLinkStatus.devices.some((d) => d.name === s.deckLinkConfig.deviceName)

@@ -30,6 +30,7 @@ export const OutputManagerView: React.FC = () => {
   const artNetAddressInput = useShowStore((s) => s.artNetAddressInput);
   const videoIo = useShowStore((s) => s.videoIo);
   const mediaEngine = useShowStore((s) => s.mediaEngine);
+  const nativeGpuInfo = useShowStore((s) => s.nativeGpuInfo);
   const deckLinkStatus = useShowStore((s) => s.deckLinkStatus);
   const deckLinkConfig = useShowStore((s) => s.deckLinkConfig);
   const deckLinkError = useShowStore((s) => s.deckLinkError);
@@ -658,13 +659,27 @@ export const OutputManagerView: React.FC = () => {
             </div>
           </div>
 
-          {/* Native Rust FFmpeg / FFprobe Media Engine */}
+          {/* Native Rust wgpu GPU & FFmpeg Media Engine */}
           <div className="space-y-2.5">
             <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
               <Cpu className="w-4 h-4 text-emerald-400" />
-              Native FFmpeg / Hardware Decode Engine
+              Native Rust wgpu Output Engine (Zero WebView2)
             </h2>
             <div className="bg-[#0b0e14] border border-[#202738] rounded p-3 text-[11px] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 shrink-0">Native GPU Adapter</span>
+                <span className="font-mono text-cyan-300 truncate">
+                  {nativeGpuInfo
+                    ? `${nativeGpuInfo.adapterName} (${nativeGpuInfo.backend})`
+                    : "Detecting DX12 / Metal / Vulkan..."}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Output Pipeline</span>
+                <span className="font-mono text-emerald-400 font-semibold">
+                  Native OS Window + wgpu Swapchain (Single-Decode)
+                </span>
+              </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">FFmpeg / FFprobe Binary</span>
                 <span
@@ -673,13 +688,9 @@ export const OutputManagerView: React.FC = () => {
                   }`}
                 >
                   {mediaEngine?.ffmpegAvailable
-                    ? "READY (Probe & Proxy Active)"
+                    ? "READY (Hardware Video Decode & Proxy)"
                     : "INSTALL FFMPEG ON PATH"}
                 </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">GPU Compositor</span>
-                <span className="font-mono text-cyan-300">WebGL2 / Angle D3D11 / Metal</span>
               </div>
               <div className="pt-2 border-t border-[#1e2536]">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-1.5">

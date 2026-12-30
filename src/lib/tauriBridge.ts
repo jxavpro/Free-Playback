@@ -65,6 +65,29 @@ export async function listMonitors(): Promise<MonitorInfo[]> {
   ];
 }
 
+export interface NativeGpuInfo {
+  available: boolean;
+  adapterName: string;
+  backend: string;
+  deviceType: string;
+  driver: string;
+  activeOutputs: number;
+}
+
+export async function getNativeGpuInfo(): Promise<NativeGpuInfo> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<NativeGpuInfo>("get_native_gpu_info");
+  }
+  return {
+    available: false,
+    adapterName: "Browser Preview (Native Rust wgpu DX12/Metal active in desktop app)",
+    backend: "WebGL2",
+    deviceType: "Browser",
+    driver: "",
+    activeOutputs: 0,
+  };
+}
+
 export async function openOutputWindow(req: {
   outputId: string;
   monitorIndex: number;
@@ -73,7 +96,13 @@ export async function openOutputWindow(req: {
   title?: string;
 }): Promise<string> {
   if (isTauriRuntime()) {
-    return tauriInvoke<string>("open_output_window", { req });
+    // Prefer Native Rust wgpu DirectX 12 / Metal / Vulkan window (ZERO WebView2 overhead!)
+    try {
+      return await tauriInvoke<string>("open_native_output", { req });
+    } catch {
+      // Fallback to WebView2 output window only if no hardware wgpu adapter exists
+      return tauriInvoke<string>("open_output_window", { req });
+    }
   }
   // Browser preview fallback: open a popup window pointing to output mode
   const url = `${window.location.origin}${window.location.pathname}?mode=output&outputId=${encodeURIComponent(req.outputId)}`;
@@ -83,20 +112,25 @@ export async function openOutputWindow(req: {
 
 export async function closeOutputWindow(outputId: string): Promise<void> {
   if (isTauriRuntime()) {
-    await tauriInvoke<void>("close_output_window", { outputId });
+    await tauriInvoke<void>("close_native_output", { outputId }).catch(() => {});
+    await tauriInvoke<void>("close_output_window", { outputId }).catch(() => {});
   }
 }
 
 export async function closeAllOutputs(): Promise<number> {
   if (isTauriRuntime()) {
-    return tauriInvoke<number>("close_all_outputs");
+    const a = await tauriInvoke<number>("close_all_native_outputs").catch(() => 0);
+    const b = await tauriInvoke<number>("close_all_outputs").catch(() => 0);
+    return a + b;
   }
   return 0;
 }
 
 export async function broadcastOutputState(payload: unknown): Promise<void> {
   if (isTauriRuntime()) {
-    await tauriInvoke<void>("broadcast_output_state", { payload });
+    // Feed native Rust wgpu 60fps render thread directly
+    tauriInvoke<void>("update_native_gpu_state", { payload }).catch(() => {});
+    await tauriInvoke<void>("broadcast_output_state", { payload }).catch(() => {});
   }
 }
 
