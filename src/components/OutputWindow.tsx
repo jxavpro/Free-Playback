@@ -1,8 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
-import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
+import {
+  CompositorEngine,
+  hexToRgbNorm,
+  type GpuShaderGenerator,
+  type RenderLayerInput,
+} from "../engine/CompositorEngine";
 import { MediaPool, formatTimecode } from "../engine/MediaPool";
 import { getLatestOutputState, isTauriRuntime, requestOutputSync } from "../lib/tauriBridge";
-import type { CueColumn, Layer, OutputConfig } from "../types/show";
+import type { ClipItem, CueColumn, Layer, OutputConfig } from "../types/show";
+
+function resolveGpuGenerator(clip: ClipItem): GpuShaderGenerator {
+  if (clip.kind === "solid") return "solid";
+  if (clip.kind === "pattern") {
+    if (clip.pattern === "gradient") return "gradient";
+    if (clip.pattern === "pulse") return "pulse";
+    if (clip.pattern === "smpte") return "smpte";
+    if (clip.pattern === "grid" || clip.pattern === "alignment") return "grid";
+  }
+  return "none";
+}
 
 interface SyncPayload {
   layers: Layer[];
@@ -159,14 +175,23 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
           if (hasSolo && !layer.solo) continue;
           const clip = col.clips[layer.id];
           if (!clip || clip.kind === "empty") continue;
-          if (clip.kind === "video" && clip.src) {
-            activeKeys.add(`${clip.id}::${clip.src}`);
+
+          const gpuGen = engine.backendName === "WebGL2" ? resolveGpuGenerator(clip) : "none";
+          let src: TexImageSource | null = null;
+          if (gpuGen === "none") {
+            if (clip.kind === "video" && clip.src) {
+              activeKeys.add(`${clip.id}::${clip.src}`);
+            }
+            src = pool.getSourceElement(clip, clockSec, s.isPlaying, tc, layer.id);
+            if (!src) continue;
           }
-          const src = pool.getSourceElement(clip, clockSec, s.isPlaying, tc);
-          if (!src) continue;
+
           renderLayers.push({
             id: `${col.id}-${layer.id}-${clip.id}`,
             source: src,
+            gpuGenerator: gpuGen,
+            solidColor: gpuGen === "solid" ? hexToRgbNorm(clip.solidColor) : undefined,
+            videoFrameId: pool.getVideoFrameId(src),
             opacity: layer.opacity * mult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
@@ -200,6 +225,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
 
       engine.render({
         layers: renderLayers,
+        timeSec: clockSec,
         masterOpacity: s.masterOpacity * (outputCfg?.brightness ?? 1),
         blackout: s.blackout,
         outputMode: outputCfg?.outputMode ?? "standard",

@@ -8,9 +8,27 @@ import type {
   TransitionType,
 } from "../types/show";
 
+export type GpuShaderGenerator =
+  | "none"
+  | "solid"
+  | "gradient"
+  | "pulse"
+  | "smpte"
+  | "grid";
+
+export interface GpuAdapterInfo {
+  backend: "WebGL2" | "Canvas2D";
+  renderer: string;
+  vendor: string;
+  maxTextureSize: number;
+}
+
 export interface RenderLayerInput {
   id: string;
-  source: TexImageSource;
+  source: TexImageSource | null;
+  gpuGenerator?: GpuShaderGenerator;
+  solidColor?: [number, number, number];
+  videoFrameId?: number;
   opacity: number;
   blendMode: BlendMode;
   cornerPin: CornerPin;
@@ -24,6 +42,7 @@ export interface RenderLayerInput {
 
 export interface CompositeFrameOptions {
   layers: RenderLayerInput[];
+  timeSec?: number;
   masterOpacity: number;
   blackout: boolean;
   outputMode?: OutputSignalMode;
@@ -85,6 +104,100 @@ uniform vec4 uEdgeBlend;        // (left, right, top, bottom) soft-edge featheri
 uniform float uEdgeGamma;       // soft-edge gamma curve (e.g. 2.2)
 uniform int uOutputMode;        // 0 = standard, 1 = fill, 2 = key (alpha matte), 3 = keyInverted
 uniform float uLumaKeyThreshold;// 0 = use true alpha channel, >0 = derive alpha from luminance
+uniform int uGeneratorType;     // 0 = texture, 1 = solid, 2 = gradient, 3 = pulse, 4 = smpte, 5 = grid
+uniform float uTime;
+uniform vec3 uSolidColor;
+
+vec4 evalGpuGenerator(int gen, vec2 uv, float t) {
+  if (gen == 1) {
+    return vec4(uSolidColor, 1.0);
+  }
+  if (gen == 2) {
+    // Pure GPU Aurora Stage Wash (zero CPU upload)
+    vec3 colA = vec3(0.04, 0.08, 0.16);
+    vec3 colB = vec3(0.12, 0.10, 0.30);
+    vec3 colC = vec3(0.05, 0.45, 0.56);
+    float wave = 0.5 + 0.5 * sin(uv.x * 3.1 + t * 0.65 + cos(uv.y * 2.4 - t * 0.45));
+    vec3 bg = mix(colA, colB, uv.y);
+    bg = mix(bg, colC, wave * 0.55);
+
+    // Animated radial stage light orbs
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i);
+      vec2 center = vec2(
+        0.25 + 0.5 * (0.5 + 0.5 * sin(t * (0.35 + fi * 0.15) + fi * 2.1)),
+        0.25 + 0.5 * (0.5 + 0.5 * cos(t * (0.28 + fi * 0.13) + fi * 1.7))
+      );
+      float d = length((uv - center) * vec2(1.777, 1.0));
+      float glow = exp(-d * d * 7.5);
+      vec3 orbCol = i == 0 ? vec3(0.13, 0.83, 0.93) : (i == 1 ? vec3(0.66, 0.33, 0.97) : vec3(0.06, 0.72, 0.50));
+      bg += orbCol * glow * 0.38;
+    }
+    return vec4(clamp(bg, 0.0, 1.0), 1.0);
+  }
+  if (gen == 3) {
+    // Pure GPU Stinger Pulse rings with real alpha for Key+Fill & additive layers
+    vec2 p = (uv - 0.5) * vec2(1.777, 1.0);
+    float r = length(p);
+    float rings = 0.0;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 6; i++) {
+      float phase = fract(t * 0.55 + float(i) / 6.0);
+      float targetR = phase * 0.95;
+      float band = smoothstep(0.028, 0.0, abs(r - targetR)) * (1.0 - phase);
+      vec3 hue = 0.55 + 0.45 * cos(6.2831 * (phase * 0.6 + vec3(0.0, 0.25, 0.5)));
+      acc += hue * band * 1.3;
+      rings = max(rings, band);
+    }
+    return vec4(clamp(acc, 0.0, 1.0), clamp(rings, 0.0, 1.0));
+  }
+  if (gen == 4) {
+    // Pure GPU SMPTE Color Bars + moving sync pulse bar
+    if (uv.y < 0.68) {
+      int idx = int(floor(uv.x * 7.0));
+      vec3 bar = vec3(0.75);
+      if (idx == 0) bar = vec3(0.75, 0.75, 0.75);
+      else if (idx == 1) bar = vec3(0.75, 0.75, 0.0);
+      else if (idx == 2) bar = vec3(0.0, 0.75, 0.75);
+      else if (idx == 3) bar = vec3(0.0, 0.75, 0.0);
+      else if (idx == 4) bar = vec3(0.75, 0.0, 0.75);
+      else if (idx == 5) bar = vec3(0.75, 0.0, 0.0);
+      else bar = vec3(0.0, 0.0, 0.75);
+      return vec4(bar, 1.0);
+    } else if (uv.y < 0.76) {
+      int idx = int(floor(uv.x * 7.0));
+      vec3 sub = (idx == 0) ? vec3(0.0, 0.0, 0.75) :
+                 (idx == 2) ? vec3(0.75, 0.0, 0.75) :
+                 (idx == 4) ? vec3(0.0, 0.75, 0.75) :
+                 (idx == 6) ? vec3(0.75, 0.75, 0.75) : vec3(0.06);
+      return vec4(sub, 1.0);
+    } else {
+      float pulseX = fract(t * 0.35);
+      float isPulse = step(abs(uv.x - pulseX), 0.015);
+      return vec4(mix(vec3(0.04, 0.05, 0.08), vec3(0.13, 0.83, 0.93), isPulse), 1.0);
+    }
+  }
+  if (gen == 5) {
+    // Pure GPU 4K-sharp Calibration Alignment Grid
+    vec3 col = vec3(0.04, 0.05, 0.08);
+    vec2 grid = abs(fract(uv * vec2(16.0, 9.0) - 0.5) - 0.5) / vec2(0.02, 0.02);
+    float line = 1.0 - min(min(grid.x, grid.y), 1.0);
+    col = mix(col, vec3(0.15, 0.65, 0.90), line * 0.45);
+
+    // Center circle & diagonals
+    vec2 p = (uv - 0.5) * vec2(1.777, 1.0);
+    float circ = smoothstep(0.008, 0.0, abs(length(p) - 0.36));
+    col = mix(col, vec3(0.95, 0.25, 0.37), circ);
+    float diag = smoothstep(0.004, 0.0, min(abs(uv.x - uv.y), abs(uv.x - (1.0 - uv.y))));
+    col = mix(col, vec3(0.22, 0.74, 0.97), diag * 0.7);
+
+    // Border frame
+    float border = step(uv.x, 0.004) + step(0.996, uv.x) + step(uv.y, 0.007) + step(0.993, uv.y);
+    col = mix(col, vec3(0.13, 0.83, 0.93), clamp(border, 0.0, 1.0));
+    return vec4(col, 1.0);
+  }
+  return vec4(0.0, 0.0, 0.0, 1.0);
+}
 
 void main() {
   if (uWipeDir == 1 && vUv.x > uWipeCutoff) discard;
@@ -95,7 +208,9 @@ void main() {
     uSliceRect.x + vUv.x * uSliceRect.z,
     uSliceRect.y + vUv.y * uSliceRect.w
   );
-  vec4 color = texture(uTex, slicedUv);
+  vec4 color = (uGeneratorType > 0)
+    ? evalGpuGenerator(uGeneratorType, slicedUv, uTime)
+    : texture(uTex, slicedUv);
 
   // Brightness & Contrast
   vec3 rgb = color.rgb + vec3(uBrightness);
@@ -189,14 +304,46 @@ interface TextureCacheMeta {
   tex: WebGLTexture;
   lastSource: TexImageSource | null;
   lastVideoTime: number;
+  lastVideoFrameId: number;
   lastWidth: number;
   lastHeight: number;
   lastUploadedMs: number;
 }
 
+export function hexToRgbNorm(hex?: string): [number, number, number] {
+  const clean = (hex || "#000000").replace("#", "");
+  if (clean.length !== 6) return [0, 0, 0];
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return [
+    Number.isFinite(r) ? r : 0,
+    Number.isFinite(g) ? g : 0,
+    Number.isFinite(b) ? b : 0,
+  ];
+}
+
+function generatorToInt(gen?: GpuShaderGenerator): number {
+  switch (gen) {
+    case "solid":
+      return 1;
+    case "gradient":
+      return 2;
+    case "pulse":
+      return 3;
+    case "smpte":
+      return 4;
+    case "grid":
+      return 5;
+    default:
+      return 0;
+  }
+}
+
 /**
  * Hardware-accelerated WebGL2 multi-layer compositor with 4-point perspective
- * corner-pin warping, blend modes, color grading, and graceful 2D fallback.
+ * corner-pin warping, pure GLSL GPU generators, blend modes, color grading,
+ * and rvfc zero-waste hardware video frame upload.
  */
 export class CompositorEngine {
   private canvas: HTMLCanvasElement;
@@ -208,6 +355,12 @@ export class CompositorEngine {
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private overlayCanvas: HTMLCanvasElement | null = null;
   private overlayCtx: CanvasRenderingContext2D | null = null;
+  private gpuInfo: GpuAdapterInfo = {
+    backend: "Canvas2D",
+    renderer: "Software 2D",
+    vendor: "CPU",
+    maxTextureSize: 2048,
+  };
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -218,13 +371,18 @@ export class CompositorEngine {
     return this.gl ? "WebGL2" : "Canvas2D";
   }
 
+  getGpuInfo(): GpuAdapterInfo {
+    return this.gpuInfo;
+  }
+
   private initWebGL() {
     try {
       const gl = this.canvas.getContext("webgl2", {
         alpha: false,
-        antialias: false, // Disable MSAA on fullscreen quad for maximum frame pacing
+        antialias: false,
         depth: false,
         stencil: false,
+        desynchronized: true, // Low-latency direct scanout where supported
         powerPreference: "high-performance",
         preserveDrawingBuffer: false,
       });
@@ -232,6 +390,29 @@ export class CompositorEngine {
         this.ctx2d = this.canvas.getContext("2d");
         return;
       }
+
+      // Query active hardware GPU adapter name via WEBGL_debug_renderer_info
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      const rawRenderer = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "WebGL2 GPU")
+        : String(gl.getParameter(gl.RENDERER) || "WebGL2 GPU");
+      const rawVendor = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "")
+        : String(gl.getParameter(gl.VENDOR) || "");
+      const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
+      // Clean up ANGLE wrapper string for crisp display
+      const shortRenderer = rawRenderer
+        .replace(/^ANGLE\s*\([^,]+,\s*/i, "")
+        .replace(/\s*Direct3D11.*$/i, " (D3D11)")
+        .replace(/\)$/, "")
+        .trim();
+
+      this.gpuInfo = {
+        backend: "WebGL2",
+        renderer: shortRenderer || rawRenderer,
+        vendor: rawVendor,
+        maxTextureSize: maxTex,
+      };
 
       const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
       const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
@@ -298,6 +479,9 @@ export class CompositorEngine {
         "uEdgeGamma",
         "uOutputMode",
         "uLumaKeyThreshold",
+        "uGeneratorType",
+        "uTime",
+        "uSolidColor",
       ];
       for (const n of names) {
         this.uniforms[n] = gl.getUniformLocation(program, n);
@@ -322,6 +506,7 @@ export class CompositorEngine {
         tex,
         lastSource: null,
         lastVideoTime: -1,
+        lastVideoFrameId: -1,
         lastWidth: 0,
         lastHeight: 0,
         lastUploadedMs: 0,
@@ -331,7 +516,11 @@ export class CompositorEngine {
     return meta;
   }
 
-  private uploadSourceIfChanged(meta: TextureCacheMeta, source: TexImageSource): boolean {
+  private uploadSourceIfChanged(
+    meta: TextureCacheMeta,
+    source: TexImageSource,
+    videoFrameId?: number
+  ): boolean {
     const gl = this.gl!;
     let w = 0;
     let h = 0;
@@ -341,8 +530,15 @@ export class CompositorEngine {
       if (source.readyState < 2 || source.videoWidth === 0) return false;
       w = source.videoWidth;
       h = source.videoHeight;
-      // Only upload when a new decoded video frame is ready
-      if (meta.lastSource === source && meta.lastVideoTime === source.currentTime && meta.lastWidth === w) {
+      // Prefer exact rvfc frame ID when available; fallback to currentTime
+      if (videoFrameId !== undefined) {
+        if (meta.lastSource === source && meta.lastVideoFrameId === videoFrameId && meta.lastWidth === w) {
+          needsUpload = false;
+        } else {
+          meta.lastVideoFrameId = videoFrameId;
+          meta.lastVideoTime = source.currentTime;
+        }
+      } else if (meta.lastSource === source && meta.lastVideoTime === source.currentTime && meta.lastWidth === w) {
         needsUpload = false;
       } else {
         meta.lastVideoTime = source.currentTime;
@@ -351,14 +547,12 @@ export class CompositorEngine {
       if (!source.complete || source.naturalWidth === 0) return false;
       w = source.naturalWidth;
       h = source.naturalHeight;
-      // Static image: upload once!
       if (meta.lastSource === source && meta.lastWidth === w) {
         needsUpload = false;
       }
     } else if (source instanceof HTMLCanvasElement) {
       w = source.width;
       h = source.height;
-      // Static solid canvas (64x64): upload once; animated canvas: throttle to ~30fps
       const now = performance.now();
       if (w <= 64 && h <= 64 && meta.lastSource === source) {
         needsUpload = false;
@@ -451,13 +645,19 @@ export class CompositorEngine {
         : 0;
     const wipeCutoff = opts.transitionProgress ?? 1;
 
+    const timeSec = opts.timeSec ?? performance.now() / 1000;
+
     // Render layers bottom-to-top
     for (const layer of opts.layers) {
       const alpha = layer.opacity * effectiveMaster;
       if (alpha <= 0.001) continue;
 
-      const meta = this.getOrCreateTexture(layer.id);
-      if (!this.uploadSourceIfChanged(meta, layer.source)) continue;
+      const genInt = generatorToInt(layer.gpuGenerator);
+      if (genInt === 0) {
+        if (!layer.source) continue;
+        const meta = this.getOrCreateTexture(layer.id);
+        if (!this.uploadSourceIfChanged(meta, layer.source, layer.videoFrameId)) continue;
+      }
 
       this.applyBlendMode(gl, layer.blendMode);
 
@@ -472,6 +672,7 @@ export class CompositorEngine {
           : opts.outputMode === "keyInverted"
           ? 3
           : 0;
+      const solid = layer.solidColor ?? [0, 0, 0];
 
       gl.uniformMatrix3fv(this.uniforms.uHomography, false, homography);
       gl.uniform2f(this.uniforms.uScale, layer.scaleX, layer.scaleY);
@@ -488,6 +689,9 @@ export class CompositorEngine {
       gl.uniform1f(this.uniforms.uEdgeGamma, edge.gamma);
       gl.uniform1i(this.uniforms.uOutputMode, modeInt);
       gl.uniform1f(this.uniforms.uLumaKeyThreshold, opts.lumaKeyThreshold ?? 0);
+      gl.uniform1i(this.uniforms.uGeneratorType, genInt);
+      gl.uniform1f(this.uniforms.uTime, timeSec);
+      gl.uniform3f(this.uniforms.uSolidColor, solid[0], solid[1], solid[2]);
 
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
@@ -519,6 +723,9 @@ export class CompositorEngine {
       gl.uniform1f(this.uniforms.uEdgeGamma, 1.0);
       gl.uniform1i(this.uniforms.uOutputMode, 0);
       gl.uniform1f(this.uniforms.uLumaKeyThreshold, 0);
+      gl.uniform1i(this.uniforms.uGeneratorType, 0);
+      gl.uniform1f(this.uniforms.uTime, timeSec);
+      gl.uniform3f(this.uniforms.uSolidColor, 0, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
 
@@ -591,6 +798,7 @@ export class CompositorEngine {
     if (effectiveMaster <= 0.001) return;
 
     for (const layer of opts.layers) {
+      if (!layer.source) continue;
       ctx.save();
       ctx.globalAlpha = layer.opacity * effectiveMaster;
       ctx.drawImage(layer.source as CanvasImageSource, 0, 0, w, h);

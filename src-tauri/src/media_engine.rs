@@ -143,7 +143,8 @@ pub fn probe_media_file(file_path: String) -> Result<MediaProbeResult, String> {
     })
 }
 
-/// Transcode a pro codec (ProRes/HAP/MXF/MKV) into a low-latency GPU-friendly MP4 proxy for instant scrubbing.
+/// Transcode a pro codec (ProRes/HAP/MXF/MKV) into a low-latency GPU-friendly MP4 proxy using
+/// hardware GPU encoding (NVENC / AMF / QSV / VideoToolbox) when available, with libx264 fallback.
 #[tauri::command]
 pub fn transcode_to_proxy(input_path: String) -> Result<String, String> {
     let src = PathBuf::from(&input_path);
@@ -155,17 +156,29 @@ pub fn transcode_to_proxy(input_path: String) -> Result<String, String> {
     let out_path = parent.join(format!("{stem}_fpb_proxy.mp4"));
     let out_str = out_path.to_string_lossy().to_string();
 
-    let status = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-i",
-            &input_path,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-tune",
-            "zerolatency",
+    let caps = get_media_engine_status();
+    let hw_codec = if cfg!(target_os = "macos")
+        && caps.hw_accel_encoders.iter().any(|e| e == "h264_videotoolbox")
+    {
+        Some("h264_videotoolbox")
+    } else if caps.hw_accel_encoders.iter().any(|e| e == "h264_nvenc") {
+        Some("h264_nvenc")
+    } else if caps.hw_accel_encoders.iter().any(|e| e == "h264_amf") {
+        Some("h264_amf")
+    } else if caps.hw_accel_encoders.iter().any(|e| e == "h264_qsv") {
+        Some("h264_qsv")
+    } else {
+        None
+    };
+
+    let run_encode = |encoder: &str| -> Result<bool, String> {
+        let mut args = vec!["-y", "-hwaccel", "auto", "-i", &input_path, "-c:v", encoder];
+        if encoder == "h264_nvenc" {
+            args.extend_from_slice(&["-preset", "p1", "-tune", "ll"]);
+        } else if encoder == "libx264" {
+            args.extend_from_slice(&["-preset", "veryfast", "-tune", "zerolatency"]);
+        }
+        args.extend_from_slice(&[
             "-pix_fmt",
             "yuv420p",
             "-g",
@@ -177,11 +190,21 @@ pub fn transcode_to_proxy(input_path: String) -> Result<String, String> {
             "-movflags",
             "+faststart",
             &out_str,
-        ])
-        .status()
-        .map_err(|e| format!("Failed to invoke ffmpeg: {e}"))?;
+        ]);
+        let status = Command::new("ffmpeg")
+            .args(&args)
+            .status()
+            .map_err(|e| format!("Failed to invoke ffmpeg: {e}"))?;
+        Ok(status.success())
+    };
 
-    if !status.success() {
+    if let Some(enc) = hw_codec {
+        if run_encode(enc).unwrap_or(false) {
+            return Ok(out_str);
+        }
+    }
+
+    if !run_encode("libx264")? {
         return Err("FFmpeg proxy transcode exited with an error".to_string());
     }
 

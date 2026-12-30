@@ -47,6 +47,7 @@ function shouldSetCrossOrigin(url: string): boolean {
  */
 export class MediaPool {
   private videos = new Map<string, HTMLVideoElement>();
+  private videoFrameCounters = new WeakMap<HTMLVideoElement, number>();
   private images = new Map<string, HTMLImageElement>();
   private patterns = new Map<string, PatternCanvasEntry>();
   private cameraVideo: HTMLVideoElement | null = null;
@@ -56,6 +57,26 @@ export class MediaPool {
 
   constructor(opts?: { isOutputWindow?: boolean }) {
     this.isOutputWindow = !!opts?.isOutputWindow;
+  }
+
+  private hookVideoFrameCallback(video: HTMLVideoElement) {
+    const v = video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    if (typeof v.requestVideoFrameCallback !== "function") return;
+    const onFrame = () => {
+      const next = (this.videoFrameCounters.get(video) ?? 0) + 1;
+      this.videoFrameCounters.set(video, next);
+      v.requestVideoFrameCallback?.(onFrame);
+    };
+    v.requestVideoFrameCallback(onFrame);
+  }
+
+  getVideoFrameId(source: TexImageSource | null): number | undefined {
+    if (source instanceof HTMLVideoElement) {
+      return this.videoFrameCounters.get(source);
+    }
+    return undefined;
   }
 
   getSourceElement(
@@ -117,6 +138,7 @@ export class MediaPool {
       video.muted = this.isOutputWindow ? true : clip.volume <= 0.001;
       video.volume = this.isOutputWindow ? 0 : 1;
       this.videos.set(key, video);
+      this.hookVideoFrameCallback(video);
 
       if (!this.isOutputWindow) {
         audioEngine.attachMediaElement(video, layerId, clip.volume);

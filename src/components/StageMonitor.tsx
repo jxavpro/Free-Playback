@@ -1,11 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Crosshair, Grid3x3, RotateCcw, Rewind, FastForward, Scissors } from "lucide-react";
-import { CompositorEngine, type RenderLayerInput } from "../engine/CompositorEngine";
+import {
+  CompositorEngine,
+  hexToRgbNorm,
+  type GpuShaderGenerator,
+  type RenderLayerInput,
+} from "../engine/CompositorEngine";
 import { MediaPool, formatClockShort, formatTimecode } from "../engine/MediaPool";
 import { useShowStore } from "../store/useShowStore";
-import type { CornerPin, Layer } from "../types/show";
+import type { ClipItem, CornerPin, Layer } from "../types/show";
 
 type CornerKey = "tl" | "tr" | "br" | "bl";
+
+function resolveGpuGenerator(clip: ClipItem): GpuShaderGenerator {
+  if (clip.kind === "solid") return "solid";
+  if (clip.kind === "pattern") {
+    if (clip.pattern === "gradient") return "gradient";
+    if (clip.pattern === "pulse") return "pulse";
+    if (clip.pattern === "smpte") return "smpte";
+    if (clip.pattern === "grid" || clip.pattern === "alignment") return "grid";
+  }
+  return "none";
+}
 
 export const StageMonitor: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -13,7 +29,7 @@ export const StageMonitor: React.FC = () => {
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CompositorEngine | null>(null);
   const poolRef = useRef<MediaPool | null>(null);
-  const [backend, setBackend] = useState<"WebGL2" | "Canvas2D">("WebGL2");
+  const [gpuLabel, setGpuLabel] = useState<string>("WebGL2 GPU");
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
 
@@ -77,7 +93,8 @@ export const StageMonitor: React.FC = () => {
     const pool = new MediaPool();
     engineRef.current = engine;
     poolRef.current = pool;
-    setBackend(engine.backendName);
+    const info = engine.getGpuInfo();
+    setGpuLabel(`${info.renderer} • ${info.backend}`);
 
     let rafId = 0;
     let lastFrameTime = performance.now();
@@ -175,14 +192,23 @@ export const StageMonitor: React.FC = () => {
           if (hasSolo && !layer.solo) continue;
           const clip = col.clips[layer.id];
           if (!clip || clip.kind === "empty") continue;
-          if (clip.kind === "video" && clip.src) {
-            activeVideoKeys.add(`${clip.id}::${clip.src}`);
+
+          const gpuGen = engine.backendName === "WebGL2" ? resolveGpuGenerator(clip) : "none";
+          let src: TexImageSource | null = null;
+          if (gpuGen === "none") {
+            if (clip.kind === "video" && clip.src) {
+              activeVideoKeys.add(`${clip.id}::${clip.src}`);
+            }
+            src = pool.getSourceElement(clip, clockSec, state.isPlaying, tc, layer.id);
+            if (!src) continue;
           }
-          const src = pool.getSourceElement(clip, clockSec, state.isPlaying, tc, layer.id);
-          if (!src) continue;
+
           renderLayers.push({
             id: `${col.id}-${layer.id}-${clip.id}`,
             source: src,
+            gpuGenerator: gpuGen,
+            solidColor: gpuGen === "solid" ? hexToRgbNorm(clip.solidColor) : undefined,
+            videoFrameId: pool.getVideoFrameId(src),
             opacity: layer.opacity * opacityMult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
@@ -208,7 +234,6 @@ export const StageMonitor: React.FC = () => {
           collectColumnLayers(prevCol, 1);
           collectColumnLayers(currCol, 1);
         } else {
-          // Crossfade
           collectColumnLayers(prevCol, 1 - rawProgress);
           collectColumnLayers(currCol, rawProgress);
         }
@@ -220,6 +245,7 @@ export const StageMonitor: React.FC = () => {
 
       engine.render({
         layers: renderLayers,
+        timeSec: clockSec,
         masterOpacity: state.masterOpacity,
         blackout: state.blackout,
         outputMode: state.stagePreviewMode,
@@ -336,8 +362,8 @@ export const StageMonitor: React.FC = () => {
               Reset
             </button>
           )}
-          <span className="text-[10px] font-mono text-slate-400 pl-2 border-l border-[#232a3b]">
-            {backend} • {fps} FPS • 1920×1080
+          <span className="text-[10px] font-mono text-emerald-300/90 pl-2 border-l border-[#232a3b] truncate max-w-[220px]" title={gpuLabel}>
+            {gpuLabel} • {fps} FPS
           </span>
         </div>
       </div>
