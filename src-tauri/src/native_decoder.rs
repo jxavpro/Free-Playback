@@ -17,9 +17,41 @@ pub struct DecodedFrame {
 
 struct ActiveVideoStream {
     stop_flag: Arc<AtomicBool>,
+    child_pid: Arc<Mutex<Option<u32>>>,
     latest: Arc<Mutex<Option<DecodedFrame>>>,
-    _version_counter: Arc<AtomicU64>,
-    _handle: JoinHandle<()>,
+    version_counter: Arc<AtomicU64>,
+    _handle: Option<JoinHandle<()>>,
+}
+
+impl ActiveVideoStream {
+    fn terminate(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        // Immediately kill the ffmpeg subprocess so timeline scrubbing never leaks zombie processes
+        if let Ok(mut pid_guard) = self.child_pid.lock() {
+            if let Some(pid) = pid_guard.take() {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = crate::hidden_command("taskkill")
+                        .args(["/PID", &pid.to_string(), "/F", "/T"])
+                        .status();
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
+                }
+            }
+        }
+        // Detach handle instead of blocking the render thread
+        self._handle.take();
+    }
+}
+
+impl Drop for ActiveVideoStream {
+    fn drop(&mut self) {
+        self.terminate();
+    }
 }
 
 /// Native Rust single-decode media manager.
@@ -51,7 +83,13 @@ impl NativeDecoderPool {
         Some(frame)
     }
 
-    pub fn get_video_frame(&mut self, path: &str, is_playing: bool) -> Option<DecodedFrame> {
+    /// Returns a cloned frame ONLY when its version is newer than `last_known_version`,
+    /// eliminating ~216 MB/s of redundant RGBA buffer copies on repeated vsync ticks.
+    pub fn get_video_frame_if_newer(
+        &mut self,
+        path: &str,
+        last_known_version: u64,
+    ) -> Option<DecodedFrame> {
         if !self.videos.contains_key(path) {
             if !Path::new(path).exists() {
                 return None;
@@ -59,24 +97,28 @@ impl NativeDecoderPool {
             self.spawn_video_decoder(path.to_string(), 0.0);
         }
 
-        if let Some(stream) = self.videos.get(path) {
-            let guard = stream.latest.lock().ok()?;
-            if let Some(ref f) = *guard {
-                let _ = is_playing;
-                return Some(DecodedFrame {
-                    width: f.width,
-                    height: f.height,
-                    rgba: f.rgba.clone(),
-                    version: f.version,
-                });
-            }
+        let stream = self.videos.get(path)?;
+        let cur_ver = stream.version_counter.load(Ordering::Relaxed);
+        if cur_ver == 0 || cur_ver == last_known_version {
+            return None;
         }
-        None
+
+        let guard = stream.latest.lock().ok()?;
+        let f = guard.as_ref()?;
+        if f.version == last_known_version {
+            return None;
+        }
+        Some(DecodedFrame {
+            width: f.width,
+            height: f.height,
+            rgba: f.rgba.clone(),
+            version: f.version,
+        })
     }
 
     pub fn seek_video(&mut self, path: &str, time_sec: f64) {
-        if let Some(old) = self.videos.remove(path) {
-            old.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(mut old) = self.videos.remove(path) {
+            old.terminate();
         }
         if Path::new(path).exists() {
             self.spawn_video_decoder(path.to_string(), time_sec.max(0.0));
@@ -91,25 +133,32 @@ impl NativeDecoderPool {
             .cloned()
             .collect();
         for k in to_remove {
-            if let Some(old) = self.videos.remove(&k) {
-                old.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(mut old) = self.videos.remove(&k) {
+                old.terminate();
             }
+        }
+    }
+
+    pub fn stop_all(&mut self) {
+        let drained: Vec<_> = self.videos.drain().collect();
+        for (_, mut stream) in drained {
+            stream.terminate();
         }
     }
 
     fn spawn_video_decoder(&mut self, path: String, start_sec: f64) {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let child_pid: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
         let latest: Arc<Mutex<Option<DecodedFrame>>> = Arc::new(Mutex::new(None));
         let version_counter = Arc::new(AtomicU64::new(0));
 
         let stop_clone = Arc::clone(&stop_flag);
+        let pid_clone = Arc::clone(&child_pid);
         let latest_clone = Arc::clone(&latest);
         let ver_clone = Arc::clone(&version_counter);
         let path_clone = path.clone();
 
         let handle = thread::spawn(move || {
-            // Standardize decode output to 1280x720 RGBA for fast low-latency multi-display GPU upload
-            // (supports ProRes, HAP, H.264, H.265, VP9, MKV, MOV via hardware decode)
             let target_w: u32 = 1280;
             let target_h: u32 = 720;
             let frame_bytes = (target_w * target_h * 4) as usize;
@@ -153,10 +202,15 @@ impl NativeDecoderPool {
                 Err(_) => return,
             };
 
+            if let Ok(mut pid_g) = pid_clone.lock() {
+                *pid_g = Some(child.id());
+            }
+
             let mut stdout = match child.stdout.take() {
                 Some(s) => s,
                 None => {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return;
                 }
             };
@@ -177,6 +231,9 @@ impl NativeDecoderPool {
                 }
             }
 
+            if let Ok(mut pid_g) = pid_clone.lock() {
+                *pid_g = None;
+            }
             let _ = child.kill();
             let _ = child.wait();
         });
@@ -185,9 +242,10 @@ impl NativeDecoderPool {
             path,
             ActiveVideoStream {
                 stop_flag,
+                child_pid,
                 latest,
-                _version_counter: version_counter,
-                _handle: handle,
+                version_counter,
+                _handle: Some(handle),
             },
         );
     }

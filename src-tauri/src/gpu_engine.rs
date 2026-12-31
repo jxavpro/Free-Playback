@@ -607,6 +607,9 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
                         if clip["kind"].as_str() == Some("video") {
                             if let Some(fp) = clip["filePath"].as_str() {
                                 core.decoder_pool.seek_video(fp, seek_sec);
+                                if let Some(tex) = core.media_textures.get_mut(fp) {
+                                    tex.last_version = 0;
+                                }
                             }
                         }
                     }
@@ -615,8 +618,9 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
         }
     }
 
-    // Collect active media paths & decode ONCE into shared GPU textures
+    // Collect active media paths & decode ONCE into shared GPU textures (only clone when version changes)
     let mut active_video_paths = Vec::new();
+    let _ = is_playing;
     if let Some(col) = active_col {
         if let Some(clips) = col["clips"].as_object() {
             for clip in clips.values() {
@@ -624,7 +628,14 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
                 if let Some(fp) = clip["filePath"].as_str() {
                     if kind == "video" {
                         active_video_paths.push(fp.to_string());
-                        if let Some(frame) = core.decoder_pool.get_video_frame(fp, is_playing) {
+                        let last_ver = core
+                            .media_textures
+                            .get(fp)
+                            .map(|t| t.last_version)
+                            .unwrap_or(0);
+                        if let Some(frame) =
+                            core.decoder_pool.get_video_frame_if_newer(fp, last_ver)
+                        {
                             upload_or_update_texture(
                                 core,
                                 fp,
@@ -710,6 +721,11 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
             }
             match out_surf.surface.get_current_texture() {
                 Ok(f) => f,
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    // Auto-recover swapchain after monitor hot-plug / DPI change / alt-tab
+                    out_surf.surface.configure(&core.device, &out_surf.config);
+                    continue;
+                }
                 Err(_) => continue,
             }
         };
@@ -1059,27 +1075,39 @@ pub async fn close_native_output(
     state: State<'_, NativeGpuState>,
     output_id: String,
 ) -> Result<(), String> {
-    if let Ok(mut guard) = state.core.lock() {
+    let removed = {
+        let mut guard = state.core.lock().map_err(|_| "GPU lock poisoned".to_string())?;
         if let Some(core) = guard.as_mut() {
-            if let Some(old) = core.outputs.remove(&output_id) {
-                let _ = old.window.close();
+            let old = core.outputs.remove(&output_id);
+            if core.outputs.is_empty() {
+                core.decoder_pool.stop_all();
             }
+            old
+        } else {
+            None
         }
+    };
+    if let Some(old) = removed {
+        let _ = old.window.close();
     }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn close_all_native_outputs(state: State<'_, NativeGpuState>) -> Result<usize, String> {
-    let mut closed = 0usize;
-    if let Ok(mut guard) = state.core.lock() {
+    let drained = {
+        let mut guard = state.core.lock().map_err(|_| "GPU lock poisoned".to_string())?;
         if let Some(core) = guard.as_mut() {
-            let drained: Vec<_> = core.outputs.drain().collect();
-            for (_, out) in drained {
-                if out.window.close().is_ok() {
-                    closed += 1;
-                }
-            }
+            core.decoder_pool.stop_all();
+            core.outputs.drain().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        }
+    };
+    let mut closed = 0usize;
+    for (_, out) in drained {
+        if out.window.close().is_ok() {
+            closed += 1;
         }
     }
     Ok(closed)

@@ -365,6 +365,15 @@ export class CompositorEngine {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.initWebGL();
+    this.canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      this.gl = null;
+      this.textures.clear();
+    });
+    this.canvas.addEventListener("webglcontextrestored", () => {
+      this.textures.clear();
+      this.initWebGL();
+    });
   }
 
   get backendName(): "WebGL2" | "Canvas2D" {

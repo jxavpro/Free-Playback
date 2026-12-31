@@ -132,6 +132,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
 
     const renderLoop = (now: number) => {
       rafId = requestAnimationFrame(renderLoop);
+      try {
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
 
@@ -240,6 +241,9 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
           ? `${outputCfg.name.toUpperCase()} [${(outputCfg.outputMode || "standard").toUpperCase()}] • ${canvas.width}×${canvas.height}`
           : null,
       });
+      } catch (err) {
+        console.error("[OutputWindow] Render tick error:", err);
+      }
     };
 
     rafId = requestAnimationFrame(renderLoop);

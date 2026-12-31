@@ -108,6 +108,7 @@ export const StageMonitor: React.FC = () => {
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
+      try {
       const dt = Math.min(0.1, (now - lastFrameTime) / 1000);
       lastFrameTime = now;
 
@@ -254,6 +255,9 @@ export const StageMonitor: React.FC = () => {
         transitionType: rawProgress < 1 ? transType : undefined,
         transitionProgress: rawProgress,
       });
+      } catch (err) {
+        console.error("[StageMonitor] Render tick error:", err);
+      }
     };
 
     rafId = requestAnimationFrame(tick);
