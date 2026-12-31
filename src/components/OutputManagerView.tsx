@@ -14,13 +14,16 @@ import {
   SlidersHorizontal,
   Send,
   Network,
+  Sparkles,
 } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
+import type { TestPatternType } from "../types/show";
 
 export const OutputManagerView: React.FC = () => {
   const canvasWidth = useShowStore((s) => s.canvasWidth);
   const canvasHeight = useShowStore((s) => s.canvasHeight);
   const setCanvasResolution = useShowStore((s) => s.setCanvasResolution);
+  const sendTestPatternLive = useShowStore((s) => s.sendTestPatternLive);
   const monitors = useShowStore((s) => s.monitors);
   const outputs = useShowStore((s) => s.outputs);
   const selection = useShowStore((s) => s.selection);
@@ -130,6 +133,57 @@ export const OutputManagerView: React.FC = () => {
                   ? "bg-cyan-500/20 border-cyan-400 text-cyan-200 font-bold"
                   : "bg-[#0d111a] border-[#232c40] text-slate-300 hover:border-slate-500"
               }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Section 0B: Instant Test Pattern Generator (Outputs & I/O) */}
+      <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              Test Pattern Generator
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Fire a GPU test signal straight to your stage monitor & all active outputs for LED wall lineup, projector convergence, or Key & Fill verification.
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              const anyGrid = outputs.some((o) => o.showTestGrid);
+              outputs.forEach((o) => updateOutput(o.id, { showTestGrid: !anyGrid }));
+            }}
+            className={`px-2.5 py-1.5 rounded text-xs font-semibold border flex items-center gap-1.5 transition ${
+              outputs.some((o) => o.showTestGrid)
+                ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                : "bg-[#1b2234] border-[#28324a] text-slate-200 hover:bg-[#242e45]"
+            }`}
+          >
+            <Grid3x3 className="w-3.5 h-3.5" />
+            {outputs.some((o) => o.showTestGrid) ? "Hide Output Grid Overlay" : "Show Grid Overlay on All"}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2 text-xs">
+          {(
+            [
+              ["smpte", "SMPTE Color Bars", "border-amber-500/40 text-amber-200 hover:bg-amber-500/20"],
+              ["alignment", "Alignment Grid", "border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/20"],
+              ["gradient", "Aurora Stage Wash", "border-purple-500/40 text-purple-200 hover:bg-purple-500/20"],
+              ["pulse", "Stinger Pulse (Alpha)", "border-pink-500/40 text-pink-200 hover:bg-pink-500/20"],
+              ["lowerThird", "Lower Third (Key+Fill)", "border-indigo-500/40 text-indigo-200 hover:bg-indigo-500/20"],
+              ["timecode", "Timecode Burn-In", "border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/20"],
+              ["black", "Solid Black / Clear", "border-slate-500/40 text-slate-300 hover:bg-slate-600/20"],
+            ] as [TestPatternType | "black", string, string][]
+          ).map(([pattern, label, style]) => (
+            <button
+              key={pattern}
+              onClick={() => sendTestPatternLive(pattern, label)}
+              className={`px-3 py-1.5 rounded bg-[#0c1018] border font-medium transition ${style}`}
             >
               {label}
             </button>

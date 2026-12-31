@@ -323,6 +323,8 @@ interface ShowStore {
   // Actions
   setActiveTab: (tab: WorkspaceTab) => void;
   setShowName: (name: string) => void;
+  newProject: () => void;
+  sendTestPatternLive: (pattern: TestPatternType | "black", label: string) => void;
   setCanvasResolution: (width: number, height: number) => void;
   setSelection: (sel: SelectionTarget | null) => void;
 
@@ -502,6 +504,127 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setShowName: (showName) => set({ showName }),
+  newProject: () => {
+    const colId = uid("col");
+    const layers: Layer[] = [
+      {
+        id: "layer-bg",
+        name: "Layer 1 • Main Stage",
+        opacity: 1,
+        muted: false,
+        solo: false,
+        blendMode: "normal",
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        locked: false,
+        color: "#06b6d4",
+      },
+      {
+        id: "layer-mid",
+        name: "Layer 2 • Graphics / PIP",
+        opacity: 1,
+        muted: false,
+        solo: false,
+        blendMode: "screen",
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        locked: false,
+        color: "#a855f7",
+      },
+      {
+        id: "layer-fx",
+        name: "Layer 3 • Overlay / TC",
+        opacity: 0.85,
+        muted: false,
+        solo: false,
+        blendMode: "add",
+        cornerPin: structuredClone(DEFAULT_CORNER_PIN),
+        locked: false,
+        color: "#10b981",
+      },
+    ];
+    const columns: CueColumn[] = [
+      {
+        id: colId,
+        number: "01",
+        name: "Cue 1",
+        color: "#0ea5e9",
+        transition: "fade",
+        transitionDuration: 0.6,
+        autoFollow: false,
+        autoFollowDelay: 0,
+        notes: "",
+        clips: {},
+      },
+    ];
+    set({
+      showName: "New Live Show",
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+      layers,
+      columns,
+      activeColumnId: colId,
+      previousColumnId: null,
+      selection: { type: "column", columnId: colId },
+      cueStartTimeMs: Date.now(),
+      cueElapsedSec: 0,
+      activeVideoTime: 0,
+      activeVideoDuration: 60,
+      blackout: false,
+      freeze: false,
+    });
+    get().syncOutputsNow();
+  },
+  sendTestPatternLive: (pattern, label) => {
+    const s = get();
+    const targetLayerId = s.layers[0]?.id || "layer-bg";
+    let testCol = s.columns.find((c) => c.id === "col-test-pattern");
+    const clip =
+      pattern === "black"
+        ? makeClip({ name: "Solid Black", kind: "solid", solidColor: "#000000", duration: 60 })
+        : makeClip({ name: label, kind: "pattern", pattern, duration: 60 });
+
+    if (testCol) {
+      set((state) => ({
+        columns: state.columns.map((c) =>
+          c.id === "col-test-pattern"
+            ? { ...c, name: label, clips: { [targetLayerId]: clip } }
+            : c
+        ),
+        activeColumnId: "col-test-pattern",
+        previousColumnId: state.activeColumnId !== "col-test-pattern" ? state.activeColumnId : state.previousColumnId,
+        transitionStartedAt: performance.now(),
+        isPlaying: true,
+        cueStartTimeMs: Date.now(),
+        cueElapsedSec: 0,
+        blackout: false,
+        freeze: false,
+      }));
+    } else {
+      const newCol: CueColumn = {
+        id: "col-test-pattern",
+        number: String(s.columns.length + 1).padStart(2, "0"),
+        name: label,
+        color: "#06b6d4",
+        transition: "cut",
+        transitionDuration: 0.2,
+        autoFollow: false,
+        autoFollowDelay: 0,
+        notes: "Generated from Outputs & I/O Test Pattern tool",
+        clips: { [targetLayerId]: clip },
+      };
+      set((state) => ({
+        columns: [...state.columns, newCol],
+        activeColumnId: newCol.id,
+        previousColumnId: state.activeColumnId,
+        transitionStartedAt: performance.now(),
+        isPlaying: true,
+        cueStartTimeMs: Date.now(),
+        cueElapsedSec: 0,
+        blackout: false,
+        freeze: false,
+      }));
+    }
+    get().syncOutputsNow();
+  },
   setCanvasResolution: (width, height) => {
     const w = Math.max(256, Math.min(8192, Math.round(width)));
     const h = Math.max(256, Math.min(8192, Math.round(height)));

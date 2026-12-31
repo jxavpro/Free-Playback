@@ -576,7 +576,8 @@ export class CompositorEngine {
           meta.lastHeight = h;
         }
         meta.lastSource = source;
-      } catch {
+      } catch (err) {
+        console.error("[CompositorEngine] Texture upload failed:", err);
         return false;
       }
     }

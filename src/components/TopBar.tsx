@@ -10,6 +10,7 @@ import {
   EyeOff,
   Save,
   FolderOpen,
+  FilePlus2,
   LayoutGrid,
   ListVideo,
   Tv2,
@@ -47,6 +48,13 @@ export const TopBar: React.FC = () => {
   const toggleAllOutputs = useShowStore((s) => s.toggleAllOutputs);
   const exportShowData = useShowStore((s) => s.exportShowData);
   const importShowData = useShowStore((s) => s.importShowData);
+  const newProject = useShowStore((s) => s.newProject);
+
+  const handleNew = () => {
+    if (window.confirm("Start a new blank project? Any unsaved cues will be cleared.")) {
+      newProject();
+    }
+  };
 
   const handleSave = async () => {
     const data = exportShowData();
@@ -93,6 +101,13 @@ export const TopBar: React.FC = () => {
         />
 
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={handleNew}
+            className="p-1.5 rounded bg-[#1a2030] hover:bg-cyan-500/20 hover:text-cyan-300 text-slate-300 transition shrink-0"
+            title="New Project"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+          </button>
           <button
             onClick={handleLoad}
             className="p-1.5 rounded bg-[#1a2030] hover:bg-[#232b40] text-slate-300 transition shrink-0"

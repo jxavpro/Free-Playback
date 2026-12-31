@@ -10,6 +10,7 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { OutputWindow } from "./components/OutputWindow";
 import { useShowStore } from "./store/useShowStore";
 import { isTauriRuntime } from "./lib/tauriBridge";
+import { audioEngine } from "./engine/AudioEngine";
 
 const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "m4v", "avi", "mpg", "mpeg"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"]);
@@ -108,6 +109,8 @@ export const App: React.FC = () => {
       }
     };
 
+    const unlockAudio = () => audioEngine.resume();
+    window.addEventListener("pointerdown", unlockAudio, { passive: true });
     window.addEventListener("keydown", onKeyDown);
 
     // Subscribe to native Rust UDP OSC, Art-Net DMX512, Output Window handshakes, and Native OS Drag-and-Drop
@@ -199,6 +202,7 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      window.removeEventListener("pointerdown", unlockAudio);
       window.removeEventListener("keydown", onKeyDown);
       bc?.close();
       unlistenOsc?.();

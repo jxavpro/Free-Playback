@@ -31,7 +31,7 @@ export const StageMonitor: React.FC = () => {
   const poolRef = useRef<MediaPool | null>(null);
   const [gpuLabel, setGpuLabel] = useState<string>("WebGL2 GPU");
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
-  const [scrubbing, setScrubbing] = useState(false);
+  const [trimDragMode, setTrimDragMode] = useState<"scrub" | "in" | "out" | null>(null);
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const canvasWidth = useShowStore((s) => s.canvasWidth);
@@ -452,11 +452,25 @@ export const StageMonitor: React.FC = () => {
         const inPct = Math.max(0, Math.min(100, (inPt / dur) * 100));
         const outPct = Math.max(0, Math.min(100, (outPt / dur) * 100));
 
-        const scrubFromEvent = (e: React.PointerEvent) => {
-          if (!timelineRef.current) return;
+        const ratioFromEvent = (e: React.PointerEvent) => {
+          if (!timelineRef.current) return 0;
           const rect = timelineRef.current.getBoundingClientRect();
-          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          seekActiveVideo(ratio * dur);
+          return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        };
+
+        const handleTimelineDrag = (e: React.PointerEvent, mode: "scrub" | "in" | "out") => {
+          const t = Number((ratioFromEvent(e) * dur).toFixed(2));
+          if (mode === "in" && primaryEntry && activeColumn) {
+            const clampedIn = Math.max(0, Math.min(outPt - 0.5, t));
+            updateClip(activeColumn.id, primaryEntry.layerId, { inPoint: clampedIn });
+            seekActiveVideo(clampedIn);
+          } else if (mode === "out" && primaryEntry && activeColumn) {
+            const clampedOut = Math.min(dur, Math.max(inPt + 0.5, t));
+            updateClip(activeColumn.id, primaryEntry.layerId, { outPoint: clampedOut });
+            seekActiveVideo(clampedOut);
+          } else {
+            seekActiveVideo(t);
+          }
         };
 
         return (
@@ -574,33 +588,49 @@ export const StageMonitor: React.FC = () => {
               </div>
             </div>
 
-            {/* Interactive Scrubbing Track */}
+            {/* Interactive Scrubbing Track with Draggable IN / OUT Trim Handles */}
             <div
               ref={timelineRef}
               onPointerDown={(e) => {
                 (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                setScrubbing(true);
-                scrubFromEvent(e);
+                setTrimDragMode("scrub");
+                handleTimelineDrag(e, "scrub");
               }}
               onPointerMove={(e) => {
-                if (scrubbing) scrubFromEvent(e);
+                if (trimDragMode) handleTimelineDrag(e, trimDragMode);
               }}
-              onPointerUp={() => setScrubbing(false)}
-              onPointerCancel={() => setScrubbing(false)}
-              className="relative h-5 bg-[#080b11] border border-[#232c40] rounded cursor-pointer overflow-hidden group"
+              onPointerUp={() => setTrimDragMode(null)}
+              onPointerCancel={() => setTrimDragMode(null)}
+              className="relative h-7 bg-[#080b11] border border-[#232c40] rounded cursor-pointer overflow-visible group"
             >
               {/* Subtle tick ruler */}
               <div
-                className="absolute inset-0 opacity-20 pointer-events-none"
+                className="absolute inset-0 opacity-20 pointer-events-none rounded overflow-hidden"
                 style={{
                   backgroundImage:
                     "repeating-linear-gradient(to right, #64748b 0px, #64748b 1px, transparent 1px, transparent 40px)",
                 }}
               />
 
+              {/* Dimmed trimmed-out region (Before IN) */}
+              {inPct > 0 && (
+                <div
+                  className="absolute top-0 bottom-0 left-0 bg-black/65 pointer-events-none rounded-l"
+                  style={{ width: `${inPct}%` }}
+                />
+              )}
+
+              {/* Dimmed trimmed-out region (After OUT) */}
+              {outPct < 100 && (
+                <div
+                  className="absolute top-0 bottom-0 right-0 bg-black/65 pointer-events-none rounded-r"
+                  style={{ width: `${100 - outPct}%` }}
+                />
+              )}
+
               {/* Active In..Out Trim Range */}
               <div
-                className="absolute top-0 bottom-0 bg-cyan-500/15 border-x border-cyan-400/50 pointer-events-none"
+                className="absolute top-0 bottom-0 bg-cyan-500/15 border-y border-cyan-400/40 pointer-events-none"
                 style={{
                   left: `${inPct}%`,
                   width: `${Math.max(0, outPct - inPct)}%`,
@@ -609,13 +639,45 @@ export const StageMonitor: React.FC = () => {
 
               {/* Played Progress Fill */}
               <div
-                className="absolute top-0 bottom-0 left-0 bg-gradient-to-r from-cyan-500/35 to-emerald-400/45 pointer-events-none"
+                className="absolute top-0 bottom-0 left-0 bg-gradient-to-r from-cyan-500/30 to-emerald-400/40 pointer-events-none"
                 style={{ width: `${pct}%` }}
               />
 
+              {/* Draggable IN Trim Handle */}
+              {primaryEntry && activeColumn && (
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    timelineRef.current?.setPointerCapture(e.pointerId);
+                    setTrimDragMode("in");
+                  }}
+                  style={{ left: `${inPct}%` }}
+                  className="absolute -top-0.5 -bottom-0.5 w-3 -ml-1 bg-emerald-500 hover:bg-emerald-400 border border-emerald-200 rounded-l cursor-ew-resize z-20 flex items-center justify-center shadow"
+                  title={`Drag IN trim point (${formatClockShort(inPt)})`}
+                >
+                  <div className="w-0.5 h-3 bg-emerald-950 rounded-full" />
+                </div>
+              )}
+
+              {/* Draggable OUT Trim Handle */}
+              {primaryEntry && activeColumn && (
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    timelineRef.current?.setPointerCapture(e.pointerId);
+                    setTrimDragMode("out");
+                  }}
+                  style={{ left: `${outPct}%` }}
+                  className="absolute -top-0.5 -bottom-0.5 w-3 -ml-2 bg-amber-500 hover:bg-amber-400 border border-amber-200 rounded-r cursor-ew-resize z-20 flex items-center justify-center shadow"
+                  title={`Drag OUT trim point (${formatClockShort(outPt)})`}
+                >
+                  <div className="w-0.5 h-3 bg-amber-950 rounded-full" />
+                </div>
+              )}
+
               {/* Playhead Needle */}
               <div
-                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_#22d3ee] pointer-events-none"
+                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_#22d3ee] pointer-events-none z-10"
                 style={{ left: `${pct}%` }}
               >
                 <div className="w-2.5 h-2.5 -ml-[4px] -mt-[1px] bg-cyan-300 rotate-45 rounded-[1px]" />

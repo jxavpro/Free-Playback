@@ -27,18 +27,19 @@ interface PatternCanvasEntry {
 }
 
 function shouldSetCrossOrigin(url: string): boolean {
-  // NEVER set crossOrigin="anonymous" on Tauri asset protocol, blob:, or data: URLs —
-  // WebView2 on Windows 11 blocks local video/WebGL upload if CORS is forced on local asset URLs.
-  if (
-    url.startsWith("blob:") ||
-    url.startsWith("data:") ||
-    url.startsWith("asset:") ||
-    url.startsWith("http://asset.localhost") ||
-    url.startsWith("https://asset.localhost")
-  ) {
+  // blob: and data: URLs are same-origin already.
+  // Tauri v2's http://asset.localhost / https://asset.localhost IS cross-origin
+  // from http://tauri.localhost! Without crossOrigin="anonymous", WebView2 taints
+  // the <video>, causing BOTH gl.texImage2D (BLACK SCREEN) AND Web Audio
+  // createMediaElementSource (COMPLETE SILENCE) to fail silently.
+  if (url.startsWith("blob:") || url.startsWith("data:")) {
     return false;
   }
-  return url.startsWith("http://") || url.startsWith("https://");
+  return (
+    url.startsWith("asset:") ||
+    url.startsWith("http://") ||
+    url.startsWith("https://")
+  );
 }
 
 /**
@@ -129,6 +130,16 @@ export class MediaPool {
       if (shouldSetCrossOrigin(clip.src!)) {
         video.crossOrigin = "anonymous";
       }
+      // If a host rejects CORS headers, fall back gracefully without crossOrigin once
+      let retriedWithoutCors = false;
+      video.addEventListener("error", () => {
+        if (!retriedWithoutCors && video && video.crossOrigin) {
+          retriedWithoutCors = true;
+          video.crossOrigin = null;
+          video.src = clip.src!;
+          video.load();
+        }
+      });
       video.src = clip.src!;
       video.playsInline = true;
       video.preload = "auto";
