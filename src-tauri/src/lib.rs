@@ -26,6 +26,16 @@ pub fn hidden_command(program: &str) -> std::process::Command {
     cmd
 }
 
+#[tauri::command]
+fn save_show_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("Failed to save show file '{path}': {e}"))
+}
+
+#[tauri::command]
+fn read_show_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read show file '{path}': {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Log any Rust panic to %TEMP%/free-playback-crash.log for easy Windows diagnostics
@@ -55,6 +65,8 @@ pub fn run() {
         .manage(OutputSyncState::default())
         .manage(NativeGpuState::default())
         .invoke_handler(tauri::generate_handler![
+            save_show_file,
+            read_show_file,
             displays::list_monitors,
             displays::open_output_window,
             displays::close_output_window,

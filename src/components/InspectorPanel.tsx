@@ -6,6 +6,8 @@ import type { BlendMode, LoopMode, TransitionType } from "../types/show";
 
 export const InspectorPanel: React.FC = () => {
   const selection = useShowStore((s) => s.selection);
+  const canvasWidth = useShowStore((s) => s.canvasWidth);
+  const canvasHeight = useShowStore((s) => s.canvasHeight);
   const columns = useShowStore((s) => s.columns);
   const layers = useShowStore((s) => s.layers);
   const outputs = useShowStore((s) => s.outputs);
@@ -252,41 +254,92 @@ export const InspectorPanel: React.FC = () => {
                 </div>
               </div>
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-slate-400">
-                  <span>Scale</span>
-                  <span className="font-mono text-slate-200">
-                    {Math.round(selectedClip.scaleX * 100)}%
-                  </span>
+              {/* Size W × H (px) + Uniform Scale Slider */}
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>Width</span>
+                      <span className="font-mono text-slate-500">px</span>
+                    </div>
+                    <input
+                      type="number"
+                      min={16}
+                      max={canvasWidth * 3}
+                      step={1}
+                      value={Math.round(selectedClip.scaleX * canvasWidth)}
+                      onChange={(e) => {
+                        const px = parseFloat(e.target.value);
+                        if (!Number.isFinite(px)) return;
+                        const sx = Math.max(0.02, Math.min(3, px / Math.max(1, canvasWidth)));
+                        updateClip(selectedCol.id, selectedLayer.id, { scaleX: sx });
+                      }}
+                      className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-0.5 text-[11px] font-mono text-slate-100 outline-none focus:border-cyan-400"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>Height</span>
+                      <span className="font-mono text-slate-500">px</span>
+                    </div>
+                    <input
+                      type="number"
+                      min={16}
+                      max={canvasHeight * 3}
+                      step={1}
+                      value={Math.round(selectedClip.scaleY * canvasHeight)}
+                      onChange={(e) => {
+                        const px = parseFloat(e.target.value);
+                        if (!Number.isFinite(px)) return;
+                        const sy = Math.max(0.02, Math.min(3, px / Math.max(1, canvasHeight)));
+                        updateClip(selectedCol.id, selectedLayer.id, { scaleY: sy });
+                      }}
+                      className="w-full bg-[#0b0e14] border border-[#28324a] rounded px-2 py-0.5 text-[11px] font-mono text-slate-100 outline-none focus:border-cyan-400"
+                    />
+                  </label>
                 </div>
                 <input
                   type="range"
-                  min={0.1}
+                  min={0.05}
                   max={2.5}
-                  step={0.01}
+                  step={0.005}
                   value={selectedClip.scaleX}
                   onChange={(e) => {
                     const v = parseFloat(e.target.value);
                     updateClip(selectedCol.id, selectedLayer.id, { scaleX: v, scaleY: v });
                   }}
                   className="pro-fader w-full"
+                  title={`Uniform Scale (${Math.round(selectedClip.scaleX * canvasWidth)}×${Math.round(selectedClip.scaleY * canvasHeight)}px)`}
                 />
-              </label>
+              </div>
 
-              {/* Position X & Y */}
+              {/* Position X & Y (px) */}
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
-                  <div className="flex justify-between text-[10px] text-slate-400">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
                     <span>Pos X</span>
-                    <span className="font-mono text-slate-200">
-                      {Math.round(selectedClip.offsetX * 100)}%
-                    </span>
+                    <div className="flex items-center gap-0.5">
+                      <input
+                        type="number"
+                        step={1}
+                        value={Math.round(selectedClip.offsetX * canvasWidth)}
+                        onChange={(e) => {
+                          const px = parseFloat(e.target.value);
+                          if (!Number.isFinite(px)) return;
+                          updateClip(selectedCol.id, selectedLayer.id, {
+                            offsetX: Math.max(-1, Math.min(1, px / Math.max(1, canvasWidth))),
+                          });
+                        }}
+                        className="w-14 bg-[#0b0e14] border border-[#28324a] rounded px-1 py-0 text-[10px] font-mono text-right text-slate-100 outline-none focus:border-cyan-400"
+                      />
+                      <span className="font-mono text-[9px] text-slate-500">px</span>
+                    </div>
                   </div>
                   <input
                     type="range"
                     min={-1}
                     max={1}
-                    step={0.005}
+                    step={0.002}
                     value={selectedClip.offsetX}
                     onChange={(e) =>
                       updateClip(selectedCol.id, selectedLayer.id, {
@@ -298,17 +351,30 @@ export const InspectorPanel: React.FC = () => {
                 </label>
 
                 <label className="block space-y-1">
-                  <div className="flex justify-between text-[10px] text-slate-400">
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
                     <span>Pos Y</span>
-                    <span className="font-mono text-slate-200">
-                      {Math.round(selectedClip.offsetY * 100)}%
-                    </span>
+                    <div className="flex items-center gap-0.5">
+                      <input
+                        type="number"
+                        step={1}
+                        value={Math.round(selectedClip.offsetY * canvasHeight)}
+                        onChange={(e) => {
+                          const px = parseFloat(e.target.value);
+                          if (!Number.isFinite(px)) return;
+                          updateClip(selectedCol.id, selectedLayer.id, {
+                            offsetY: Math.max(-1, Math.min(1, px / Math.max(1, canvasHeight))),
+                          });
+                        }}
+                        className="w-14 bg-[#0b0e14] border border-[#28324a] rounded px-1 py-0 text-[10px] font-mono text-right text-slate-100 outline-none focus:border-cyan-400"
+                      />
+                      <span className="font-mono text-[9px] text-slate-500">px</span>
+                    </div>
                   </div>
                   <input
                     type="range"
                     min={-1}
                     max={1}
-                    step={0.005}
+                    step={0.002}
                     value={selectedClip.offsetY}
                     onChange={(e) =>
                       updateClip(selectedCol.id, selectedLayer.id, {
@@ -340,18 +406,18 @@ export const InspectorPanel: React.FC = () => {
                 />
               </label>
 
-              {/* Crop (Left, Right, Top, Bottom) */}
+              {/* Crop (Left, Right, Top, Bottom in px) */}
               <div className="space-y-1.5 pt-1.5 border-t border-[#1b2232]">
-                <div className="text-[10px] font-semibold text-slate-400">Crop</div>
+                <div className="text-[10px] font-semibold text-slate-400">Crop (px)</div>
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      ["Left", "left"],
-                      ["Right", "right"],
-                      ["Top", "top"],
-                      ["Bottom", "bottom"],
+                      ["Left", "left", canvasWidth],
+                      ["Right", "right", canvasWidth],
+                      ["Top", "top", canvasHeight],
+                      ["Bottom", "bottom", canvasHeight],
                     ] as const
-                  ).map(([label, key]) => {
+                  ).map(([label, key, axisPx]) => {
                     const curCrop = selectedClip.crop ?? {
                       left: 0,
                       right: 0,
@@ -359,19 +425,36 @@ export const InspectorPanel: React.FC = () => {
                       bottom: 0,
                     };
                     const val = curCrop[key] ?? 0;
+                    const pxVal = Math.round(val * axisPx);
                     return (
                       <label key={key} className="block space-y-0.5">
-                        <div className="flex justify-between text-[10px] text-slate-400">
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
                           <span>{label}</span>
-                          <span className="font-mono text-slate-200">
-                            {Math.round(val * 100)}%
-                          </span>
+                          <div className="flex items-center gap-0.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={Math.round(axisPx * 0.48)}
+                              step={1}
+                              value={pxVal}
+                              onChange={(e) => {
+                                const px = parseFloat(e.target.value);
+                                if (!Number.isFinite(px)) return;
+                                const norm = Math.max(0, Math.min(0.48, px / Math.max(1, axisPx)));
+                                updateClip(selectedCol.id, selectedLayer.id, {
+                                  crop: { ...curCrop, [key]: norm },
+                                });
+                              }}
+                              className="w-12 bg-[#0b0e14] border border-[#28324a] rounded px-1 py-0 text-[10px] font-mono text-right text-slate-100 outline-none focus:border-cyan-400"
+                            />
+                            <span className="font-mono text-[9px] text-slate-500">px</span>
+                          </div>
                         </div>
                         <input
                           type="range"
                           min={0}
                           max={0.48}
-                          step={0.005}
+                          step={0.002}
                           value={val}
                           onChange={(e) =>
                             updateClip(selectedCol.id, selectedLayer.id, {

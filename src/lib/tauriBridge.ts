@@ -250,39 +250,46 @@ export async function openMediaFileDialog(): Promise<{ name: string; src: string
   });
 }
 
-export async function saveShowToDisk(jsonString: string, defaultName: string): Promise<boolean> {
+export async function saveShowToDisk(
+  jsonString: string,
+  defaultName = "show"
+): Promise<{ saved: boolean; path?: string; error?: string }> {
+  const safeName = (defaultName || "show").replace(/[<>:"/\\|?*]+/g, "_").trim() || "show";
   if (isTauriRuntime()) {
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-    const filePath = await save({
-      defaultPath: `${defaultName}.fpb.json`,
-      filters: [{ name: "Free-Playback Show", extensions: ["json", "fpb"] }],
-    });
-    if (!filePath) return false;
-    await writeTextFile(filePath, jsonString);
-    return true;
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const filePath = await save({
+        defaultPath: `${safeName}.fpb.json`,
+        filters: [{ name: "Free-Playback Show", extensions: ["json", "fpb"] }],
+      });
+      if (!filePath) return { saved: false };
+      await tauriInvoke<void>("save_show_file", { path: filePath, contents: jsonString });
+      return { saved: true, path: filePath };
+    } catch (err) {
+      console.error("[saveShowToDisk] Failed:", err);
+      return { saved: false, error: String(err) };
+    }
   }
 
   const blob = new Blob([jsonString], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${defaultName}.fpb.json`;
+  a.download = `${safeName}.fpb.json`;
   a.click();
   URL.revokeObjectURL(url);
-  return true;
+  return { saved: true, path: `${safeName}.fpb.json` };
 }
 
 export async function loadShowFromDisk(): Promise<string | null> {
   if (isTauriRuntime()) {
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const { readTextFile } = await import("@tauri-apps/plugin-fs");
     const selected = await open({
       multiple: false,
       filters: [{ name: "Free-Playback Show", extensions: ["json", "fpb"] }],
     });
     if (!selected || Array.isArray(selected)) return null;
-    return readTextFile(selected);
+    return tauriInvoke<string>("read_show_file", { path: selected });
   }
 
   return new Promise((resolve) => {

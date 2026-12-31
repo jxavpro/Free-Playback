@@ -50,6 +50,8 @@ export const TopBar: React.FC = () => {
   const importShowData = useShowStore((s) => s.importShowData);
   const newProject = useShowStore((s) => s.newProject);
 
+  const [saveNotice, setSaveNotice] = React.useState<string | null>(null);
+
   const handleNew = () => {
     if (window.confirm("Start a new blank project? Any unsaved cues will be cleared.")) {
       newProject();
@@ -58,17 +60,23 @@ export const TopBar: React.FC = () => {
 
   const handleSave = async () => {
     const data = exportShowData();
-    await saveShowToDisk(JSON.stringify(data, null, 2), showName.replace(/\s+/g, "_"));
+    const res = await saveShowToDisk(JSON.stringify(data, null, 2), showName.replace(/\s+/g, "_"));
+    if (res.saved) {
+      setSaveNotice("Saved!");
+      window.setTimeout(() => setSaveNotice(null), 2200);
+    } else if (res.error) {
+      alert(`Could not save show file:\n${res.error}`);
+    }
   };
 
   const handleLoad = async () => {
-    const raw = await loadShowFromDisk();
-    if (!raw) return;
     try {
+      const raw = await loadShowFromDisk();
+      if (!raw) return;
       const parsed = JSON.parse(raw);
-      importShowData(parsed);
-    } catch {
-      alert("Invalid Free-Playback show file.");
+      await importShowData(parsed);
+    } catch (err) {
+      alert(`Invalid or unreadable Free-Playback show file.\n${String(err)}`);
     }
   };
 
@@ -122,6 +130,11 @@ export const TopBar: React.FC = () => {
           >
             <Save className="w-3.5 h-3.5" />
           </button>
+          {saveNotice && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold">
+              {saveNotice}
+            </span>
+          )}
         </div>
       </div>
 

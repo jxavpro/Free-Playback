@@ -64,6 +64,10 @@ export const StageMonitor: React.FC = () => {
   const [showLayerMap, setShowLayerMap] = useState(false);
   const layerMapDragRef = useRef<LayerMapDrag>(null);
   const [activeLayerDragId, setActiveLayerDragId] = useState<string | null>(null);
+  const [snapGuides, setSnapGuides] = useState<{ x: number | null; y: number | null }>({
+    x: null,
+    y: null,
+  });
   const [trimDragMode, setTrimDragMode] = useState<"scrub" | "in" | "out" | null>(null);
   const nleDragRef = useRef<NleClipDrag>(null);
   const [activeNleDrag, setActiveNleDrag] = useState<string | null>(null);
@@ -440,23 +444,114 @@ export const StageMonitor: React.FC = () => {
     if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
 
-    // 1. Interactive Layer Mapping (drag to move X/Y or corner-drag to scale)
+    // 1. Interactive Layer Mapping (drag to move X/Y or corner-drag to scale, with magnetic snap to Output Slices)
     const ldrag = layerMapDragRef.current;
     if (ldrag) {
       const dx = (e.clientX - ldrag.startX) / Math.max(1, rect.width);
       const dy = (e.clientY - ldrag.startY) / Math.max(1, rect.height);
+      const SNAP_THRESH = 0.018;
+
+      // Collect snap target X and Y lines from master canvas + every output canvas slice
+      const snapXs: number[] = [0, 0.5, 1];
+      const snapYs: number[] = [0, 0.5, 1];
+      for (const out of outputs) {
+        const sl = out.slice;
+        snapXs.push(sl.x, sl.x + sl.w / 2, sl.x + sl.w);
+        snapYs.push(sl.y, sl.y + sl.h / 2, sl.y + sl.h);
+      }
+
       if (ldrag.mode === "move") {
+        let nextOx = Math.max(-1, Math.min(1, ldrag.origOffsetX + dx));
+        let nextOy = Math.max(-1, Math.min(1, ldrag.origOffsetY + dy));
+        const halfW = ldrag.origScaleX / 2;
+        const halfH = ldrag.origScaleY / 2;
+
+        let snappedX: number | null = null;
+        let snappedY: number | null = null;
+
+        if (!e.altKey) {
+          // Snap left edge, center, or right edge to any snapX
+          const cx = 0.5 + nextOx;
+          const candidatesX = [cx - halfW, cx, cx + halfW];
+          let bestDx = SNAP_THRESH;
+          for (const edge of candidatesX) {
+            for (const target of snapXs) {
+              const diff = target - edge;
+              if (Math.abs(diff) < Math.abs(bestDx)) {
+                bestDx = diff;
+                snappedX = target;
+              }
+            }
+          }
+          if (snappedX !== null) nextOx += bestDx;
+
+          // Snap top edge, center, or bottom edge to any snapY
+          const cy = 0.5 + nextOy;
+          const candidatesY = [cy - halfH, cy, cy + halfH];
+          let bestDy = SNAP_THRESH;
+          for (const edge of candidatesY) {
+            for (const target of snapYs) {
+              const diff = target - edge;
+              if (Math.abs(diff) < Math.abs(bestDy)) {
+                bestDy = diff;
+                snappedY = target;
+              }
+            }
+          }
+          if (snappedY !== null) nextOy += bestDy;
+        }
+
+        setSnapGuides({ x: snappedX, y: snappedY });
         updateClip(ldrag.columnId, ldrag.layerId, {
-          offsetX: Number(Math.max(-1, Math.min(1, ldrag.origOffsetX + dx)).toFixed(3)),
-          offsetY: Number(Math.max(-1, Math.min(1, ldrag.origOffsetY + dy)).toFixed(3)),
+          offsetX: Number(nextOx.toFixed(4)),
+          offsetY: Number(nextOy.toFixed(4)),
         });
       } else {
-        // Uniform scale from bottom-right handle (2x delta since centered at 0.5, 0.5)
-        const delta = Math.max(dx, dy) * 2;
-        const nextScale = Number(Math.max(0.1, Math.min(2.5, ldrag.origScaleX + delta)).toFixed(3));
+        // Corner scale with magnetic snapping of right/bottom edge to output slice edges
+        let nextScaleX = Math.max(0.05, Math.min(2.5, ldrag.origScaleX + dx * 2));
+        let nextScaleY = Math.max(0.05, Math.min(2.5, ldrag.origScaleY + dy * 2));
+        if (!e.shiftKey) {
+          // Uniform scale by default; hold Shift for independent X/Y stretch-to-slice
+          const u = Math.max(0.05, Math.min(2.5, ldrag.origScaleX + Math.max(dx, dy) * 2));
+          nextScaleX = u;
+          nextScaleY = u;
+        }
+
+        let snappedX: number | null = null;
+        let snappedY: number | null = null;
+        if (!e.altKey) {
+          const rightEdge = 0.5 + ldrag.origOffsetX + nextScaleX / 2;
+          let bestDx = SNAP_THRESH;
+          for (const target of snapXs) {
+            const diff = target - rightEdge;
+            if (Math.abs(diff) < Math.abs(bestDx)) {
+              bestDx = diff;
+              snappedX = target;
+            }
+          }
+          if (snappedX !== null) {
+            nextScaleX = Math.max(0.05, nextScaleX + bestDx * 2);
+            if (!e.shiftKey) nextScaleY = nextScaleX;
+          }
+
+          const bottomEdge = 0.5 + ldrag.origOffsetY + nextScaleY / 2;
+          let bestDy = SNAP_THRESH;
+          for (const target of snapYs) {
+            const diff = target - bottomEdge;
+            if (Math.abs(diff) < Math.abs(bestDy)) {
+              bestDy = diff;
+              snappedY = target;
+            }
+          }
+          if (snappedY !== null && e.shiftKey) {
+            nextScaleY = Math.max(0.05, nextScaleY + bestDy * 2);
+          }
+        }
+
+        setSnapGuides({ x: snappedX, y: snappedY });
         updateClip(ldrag.columnId, ldrag.layerId, {
-          scaleX: nextScale,
-          scaleY: nextScale,
+          scaleX: Number(nextScaleX.toFixed(4)),
+          scaleY: Number(nextScaleY.toFixed(4)),
         });
       }
       return;
@@ -590,11 +685,13 @@ export const StageMonitor: React.FC = () => {
             setDraggingCorner(null);
             layerMapDragRef.current = null;
             setActiveLayerDragId(null);
+            setSnapGuides({ x: null, y: null });
           }}
           onPointerCancel={() => {
             setDraggingCorner(null);
             layerMapDragRef.current = null;
             setActiveLayerDragId(null);
+            setSnapGuides({ x: null, y: null });
           }}
           style={{
             width: fitSize.w,
@@ -609,7 +706,55 @@ export const StageMonitor: React.FC = () => {
             className="w-full h-full block"
           />
 
-          {/* Interactive Layer Mapping Overlay (drag layers directly on canvas for X/Y & Scale) */}
+          {/* Canvas Mapping Output Slices Overlay (shown whenever Guides OR Layer Map is enabled) */}
+          {(showSafeGuides || showLayerMap) && (
+            <div className="pointer-events-none absolute inset-0 z-[8]">
+              {outputs.map((out, idx) => {
+                const sliceColors = ["#06b6d4", "#a855f7", "#10b981", "#f59e0b", "#ec4899", "#3b82f6"];
+                const col = sliceColors[idx % sliceColors.length];
+                const pxX = Math.round(out.slice.x * safeCw);
+                const pxY = Math.round(out.slice.y * safeCh);
+                const pxW = Math.round(out.slice.w * safeCw);
+                const pxH = Math.round(out.slice.h * safeCh);
+                return (
+                  <div
+                    key={`guide-slice-${out.id}`}
+                    style={{
+                      left: `${out.slice.x * 100}%`,
+                      top: `${out.slice.y * 100}%`,
+                      width: `${out.slice.w * 100}%`,
+                      height: `${out.slice.h * 100}%`,
+                      borderColor: `${col}cc`,
+                    }}
+                    className="absolute border border-dashed flex items-end justify-start p-1"
+                  >
+                    <span
+                      style={{ color: col, borderColor: `${col}66` }}
+                      className="px-1.5 py-0.5 rounded bg-black/75 border font-mono text-[9px] font-semibold"
+                    >
+                      {out.name} • {pxX},{pxY} ({pxW}×{pxH}px)
+                    </span>
+                  </div>
+                );
+              })}
+
+              {/* Active Magnetic Snap Guide Lines */}
+              {snapGuides.x !== null && (
+                <div
+                  style={{ left: `${snapGuides.x * 100}%` }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-yellow-300 shadow-[0_0_8px_#fde047] z-30"
+                />
+              )}
+              {snapGuides.y !== null && (
+                <div
+                  style={{ top: `${snapGuides.y * 100}%` }}
+                  className="absolute left-0 right-0 h-0.5 bg-yellow-300 shadow-[0_0_8px_#fde047] z-30"
+                />
+              )}
+            </div>
+          )}
+
+          {/* Interactive Layer Mapping Overlay (drag layers directly on canvas for X/Y & Scale, snaps to Output Slices) */}
           {showLayerMap && activeColumn && (
             <div className="absolute inset-0 z-10">
               {layers.map((layer, idx) => {
@@ -625,6 +770,8 @@ export const StageMonitor: React.FC = () => {
                 const topPct = (0.5 + clip.offsetY) * 100 - boxH / 2;
                 const pxX = Math.round(clip.offsetX * safeCw);
                 const pxY = Math.round(clip.offsetY * safeCh);
+                const pxW = Math.round(clip.scaleX * safeCw);
+                const pxH = Math.round(clip.scaleY * safeCh);
 
                 return (
                   <div
@@ -671,11 +818,39 @@ export const StageMonitor: React.FC = () => {
                         {layer.name}
                       </span>
                       <span className="px-1 py-0.5 rounded bg-black/75 shrink-0">
-                        X:{pxX}px Y:{pxY}px • {Math.round(clip.scaleX * 100)}%
+                        X:{pxX}px Y:{pxY}px • {pxW}×{pxH}px
                       </span>
                     </div>
 
-                    {/* Bottom-Right Uniform Scale Handle */}
+                    {/* 1-Click Snap Layer to Any Output Canvas Slice */}
+                    {isSel && outputs.length > 0 && (
+                      <div
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="flex flex-wrap items-center gap-1 self-end pr-4"
+                      >
+                        {outputs.map((out) => (
+                          <button
+                            key={out.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const sl = out.slice;
+                              updateClip(activeColumn.id, layer.id, {
+                                offsetX: Number((sl.x + sl.w / 2 - 0.5).toFixed(4)),
+                                offsetY: Number((sl.y + sl.h / 2 - 0.5).toFixed(4)),
+                                scaleX: Number(sl.w.toFixed(4)),
+                                scaleY: Number(sl.h.toFixed(4)),
+                              });
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-black/80 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-[9px] font-mono transition"
+                            title={`Snap ${layer.name} to exact ${out.name} canvas slice`}
+                          >
+                            Snap → {out.name.split("•")[0].trim()}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Bottom-Right Scale Handle (Hold Shift for free X/Y stretch) */}
                     <div
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -700,7 +875,7 @@ export const StageMonitor: React.FC = () => {
                       }}
                       style={{ backgroundColor: layer.color }}
                       className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-sm border border-white cursor-nwse-resize shadow"
-                      title="Drag corner to scale layer"
+                      title="Drag corner to scale layer (Hold Shift for free X/Y, Alt to disable snap)"
                     />
                   </div>
                 );

@@ -9,9 +9,15 @@ import { OutputManagerView } from "./components/OutputManagerView";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { OutputWindow } from "./components/OutputWindow";
 import { useShowStore } from "./store/useShowStore";
-import { isTauriRuntime } from "./lib/tauriBridge";
+import { isTauriRuntime, loadShowFromDisk } from "./lib/tauriBridge";
 import { audioEngine } from "./engine/AudioEngine";
 import { Splitter, usePersistentSize } from "./components/Splitter";
+import {
+  StartupModal,
+  readAutoSaveSnapshot,
+  writeAutoSaveSnapshot,
+  type AutoSaveSnapshot,
+} from "./components/StartupModal";
 
 const DEFAULT_STAGE_HEIGHT = 470;
 const DEFAULT_INSPECTOR_WIDTH = 300;
@@ -61,6 +67,11 @@ export const App: React.FC = () => {
   const outputId = winGlobals.__FPB_OUTPUT_ID__ || params.get("outputId") || "main-stage";
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [startupSnapshot] = useState<AutoSaveSnapshot | null>(() =>
+    isOutputMode ? null : readAutoSaveSnapshot()
+  );
+  const [showStartupModal, setShowStartupModal] = useState<boolean>(() => !isOutputMode);
+  const [lastAutoSaveAt, setLastAutoSaveAt] = useState<number | null>(null);
   const [stageHeight, setStageHeight] = usePersistentSize(
     "fpb.layout.stageHeight",
     DEFAULT_STAGE_HEIGHT,
@@ -73,6 +84,34 @@ export const App: React.FC = () => {
     220,
     maxInspectorWidth
   );
+
+  // Auto-save show to localStorage (debounced 1.5s + beforeunload) once session starts
+  useEffect(() => {
+    if (isOutputMode || showStartupModal) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const persistNow = () => {
+      const savedAt = writeAutoSaveSnapshot(useShowStore.getState().exportShowData());
+      setLastAutoSaveAt(savedAt);
+    };
+    let prevSig = "";
+    const unsub = useShowStore.subscribe((s) => {
+      // Only trigger auto-save when show structure/settings change (not 10Hz timecode ticks)
+      const sig = `${s.showName}|${s.canvasWidth}x${s.canvasHeight}|${s.columns.length}|${s.layers.length}|${s.outputs.length}`;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        persistNow();
+      }, sig !== prevSig ? 600 : 2000);
+      prevSig = sig;
+    });
+    const onBeforeUnload = () => persistNow();
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [isOutputMode, showStartupModal]);
 
   const activeTab = useShowStore((s) => s.activeTab);
   const refreshMonitors = useShowStore((s) => s.refreshMonitors);
@@ -322,6 +361,32 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* Startup Session Launcher (Resume Last Show / Start New Project / Open File) */}
+      {showStartupModal && (
+        <StartupModal
+          snapshot={startupSnapshot}
+          onResumeLast={async (data) => {
+            await useShowStore.getState().importShowData(data);
+            setShowStartupModal(false);
+          }}
+          onNewProject={() => {
+            useShowStore.getState().newProject();
+            setShowStartupModal(false);
+          }}
+          onOpenFile={async () => {
+            const raw = await loadShowFromDisk();
+            if (!raw) return;
+            try {
+              const parsed = JSON.parse(raw);
+              await useShowStore.getState().importShowData(parsed);
+              setShowStartupModal(false);
+            } catch (err) {
+              alert(`Invalid or unreadable Free-Playback show file.\n${String(err)}`);
+            }
+          }}
+        />
+      )}
+
       {/* Bottom Status Bar */}
       <footer className="h-6 px-3 bg-[#0b0e14] border-t border-[#1e2536] flex items-center justify-between text-[10px] text-slate-500 select-none shrink-0">
         <div className="flex items-center gap-3">
@@ -333,10 +398,22 @@ export const App: React.FC = () => {
             <strong className="text-slate-300">F</strong> Freeze
           </span>
         </div>
-        <div className="font-mono">
-          {isTauriRuntime()
-            ? "NATIVE TAURI ENGINE (WINDOWS / MACOS READY)"
-            : "WEBGL2 PREVIEW MODE"}
+        <div className="font-mono flex items-center gap-3">
+          {lastAutoSaveAt && (
+            <span className="text-emerald-400/85">
+              Auto-saved{" "}
+              {new Date(lastAutoSaveAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              })}
+            </span>
+          )}
+          <span>
+            {isTauriRuntime()
+              ? "NATIVE TAURI ENGINE (WINDOWS / MACOS READY)"
+              : "WEBGL2 PREVIEW MODE"}
+          </span>
         </div>
       </footer>
     </div>

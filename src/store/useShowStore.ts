@@ -33,6 +33,7 @@ import {
   getVideoIoCapabilities,
   listMonitors,
   openOutputWindow,
+  resolveMediaSrcForWindow,
   sendArtNetDmx,
   startArtNetServer,
   startDeckLinkOutput,
@@ -322,7 +323,7 @@ interface ShowStore {
 
   // Persistence & Sync
   exportShowData: () => ShowFileData;
-  importShowData: (data: ShowFileData) => void;
+  importShowData: (data: ShowFileData) => Promise<void>;
   syncOutputsNow: () => void;
 }
 
@@ -1377,16 +1378,31 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     };
   },
 
-  importShowData: (data) => {
+  importShowData: async (data) => {
     if (!data || !Array.isArray(data.layers) || !Array.isArray(data.columns)) return;
+    // Re-hydrate local file paths to fresh asset:// URLs on desktop runtime
+    const hydratedColumns = await Promise.all(
+      data.columns.map(async (col) => {
+        const nextClips: Record<string, ClipItem> = {};
+        for (const [lid, clip] of Object.entries(col.clips || {})) {
+          if (clip && clip.filePath) {
+            const resolved = await resolveMediaSrcForWindow(clip.src, clip.filePath);
+            nextClips[lid] = { ...clip, src: resolved || clip.src };
+          } else if (clip) {
+            nextClips[lid] = clip;
+          }
+        }
+        return { ...col, clips: nextClips };
+      })
+    );
     set({
       showName: data.name || "Imported Show",
       canvasWidth: data.canvasWidth || 1920,
       canvasHeight: data.canvasHeight || 1080,
       layers: data.layers,
-      columns: data.columns,
+      columns: hydratedColumns,
       outputs: Array.isArray(data.outputs) && data.outputs.length > 0 ? data.outputs : initial.outputs,
-      activeColumnId: data.columns[0]?.id || "",
+      activeColumnId: hydratedColumns[0]?.id || "",
       previousColumnId: null,
     });
     get().syncOutputsNow();
