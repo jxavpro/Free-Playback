@@ -212,6 +212,7 @@ export const InspectorPanel: React.FC = () => {
                       offsetX: 0,
                       offsetY: 0,
                       rotation: 0,
+                      crop: { left: 0, right: 0, top: 0, bottom: 0 },
                     })
                   }
                   className="text-[10px] text-slate-400 hover:text-cyan-300 flex items-center gap-0.5"
@@ -272,6 +273,53 @@ export const InspectorPanel: React.FC = () => {
                 />
               </label>
 
+              {/* Position X & Y */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>Pos X</span>
+                    <span className="font-mono text-slate-200">
+                      {Math.round(selectedClip.offsetX * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.005}
+                    value={selectedClip.offsetX}
+                    onChange={(e) =>
+                      updateClip(selectedCol.id, selectedLayer.id, {
+                        offsetX: parseFloat(e.target.value),
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>Pos Y</span>
+                    <span className="font-mono text-slate-200">
+                      {Math.round(selectedClip.offsetY * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.005}
+                    value={selectedClip.offsetY}
+                    onChange={(e) =>
+                      updateClip(selectedCol.id, selectedLayer.id, {
+                        offsetY: parseFloat(e.target.value),
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+              </div>
+
               <label className="block space-y-1">
                 <div className="flex justify-between text-[10px] text-slate-400">
                   <span>Rotation</span>
@@ -291,6 +339,55 @@ export const InspectorPanel: React.FC = () => {
                   className="pro-fader w-full"
                 />
               </label>
+
+              {/* Crop (Left, Right, Top, Bottom) */}
+              <div className="space-y-1.5 pt-1.5 border-t border-[#1b2232]">
+                <div className="text-[10px] font-semibold text-slate-400">Crop</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      ["Left", "left"],
+                      ["Right", "right"],
+                      ["Top", "top"],
+                      ["Bottom", "bottom"],
+                    ] as const
+                  ).map(([label, key]) => {
+                    const curCrop = selectedClip.crop ?? {
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      bottom: 0,
+                    };
+                    const val = curCrop[key] ?? 0;
+                    return (
+                      <label key={key} className="block space-y-0.5">
+                        <div className="flex justify-between text-[10px] text-slate-400">
+                          <span>{label}</span>
+                          <span className="font-mono text-slate-200">
+                            {Math.round(val * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.48}
+                          step={0.005}
+                          value={val}
+                          onChange={(e) =>
+                            updateClip(selectedCol.id, selectedLayer.id, {
+                              crop: {
+                                ...curCrop,
+                                [key]: parseFloat(e.target.value),
+                              },
+                            })
+                          }
+                          className="pro-fader w-full"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Color Grading */}

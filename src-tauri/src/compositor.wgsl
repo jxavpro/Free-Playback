@@ -31,6 +31,8 @@ struct LayerUniforms {
     params1: vec4<f32>,
     // solid_color: (r, g, b, pad)
     solid_color: vec4<f32>,
+    // crop: (left, right, top, bottom) 0..0.49
+    crop: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
@@ -151,6 +153,9 @@ fn eval_generator(gen: i32, uv: vec2<f32>, t: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (in.uv.x < u.crop.x || in.uv.x > (1.0 - u.crop.y) || in.uv.y < u.crop.z || in.uv.y > (1.0 - u.crop.w)) {
+        discard;
+    }
     let sliced_uv = vec2<f32>(
         u.slice_rect.x + in.uv.x * u.slice_rect.z,
         u.slice_rect.y + in.uv.y * u.slice_rect.w

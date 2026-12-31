@@ -31,6 +31,7 @@ struct LayerUniforms {
     params0: [f32; 4],    // opacity, edge_gamma, luma_key_threshold, time_sec
     params1: [f32; 4],    // output_mode, generator_type, show_grid, pad
     solid_color: [f32; 4],
+    crop: [f32; 4],       // left, right, top, bottom
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -921,6 +922,12 @@ fn render_all_native_outputs(
                     params0: [layer_op * eff_master, 2.2, 0.0, time_sec],
                     params1: [0.0, gen_type, 0.0, 0.0],
                     solid_color: hex_to_rgb(clip["solidColor"].as_str().unwrap_or("#000000")),
+                    crop: [
+                        clip["crop"]["left"].as_f64().unwrap_or(0.0) as f32,
+                        clip["crop"]["right"].as_f64().unwrap_or(0.0) as f32,
+                        clip["crop"]["top"].as_f64().unwrap_or(0.0) as f32,
+                        clip["crop"]["bottom"].as_f64().unwrap_or(0.0) as f32,
+                    ],
                 };
 
                 core.queue
@@ -1062,6 +1069,7 @@ fn render_all_native_outputs(
                 0.0,
             ],
             solid_color: [0.0, 0.0, 0.0, 1.0],
+            crop: [0.0, 0.0, 0.0, 0.0],
         };
 
         core.queue

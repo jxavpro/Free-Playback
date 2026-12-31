@@ -221,6 +221,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
             offsetX: clip.offsetX,
             offsetY: clip.offsetY,
             rotation: clip.rotation,
+            crop: clip.crop,
             colorGrade: clip.colorGrade,
           });
         }

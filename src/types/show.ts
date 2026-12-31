@@ -38,6 +38,13 @@ export interface ClipColorGrade {
   saturation: number; // 0 to 2, default 1
 }
 
+export interface ClipCrop {
+  left: number;   // 0 .. 0.49
+  right: number;  // 0 .. 0.49
+  top: number;    // 0 .. 0.49
+  bottom: number; // 0 .. 0.49
+}
+
 export interface ClipItem {
   id: string;
   name: string;
@@ -46,6 +53,7 @@ export interface ClipItem {
   filePath?: string; // Native filesystem path for show persistence
   pattern?: TestPatternType;
   solidColor?: string;
+  startTime?: number; // NLE timeline start offset in seconds (default 0)
   inPoint: number; // seconds
   outPoint: number; // seconds (0 = full duration)
   duration: number; // seconds (detected or nominal)
@@ -58,6 +66,7 @@ export interface ClipItem {
   offsetX: number;
   offsetY: number;
   rotation: number; // degrees
+  crop?: ClipCrop;
   colorGrade: ClipColorGrade;
 }
 

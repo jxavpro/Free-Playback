@@ -30,6 +30,9 @@ export const CanvasMapper: React.FC = () => {
   const canvasWidth = useShowStore((s) => s.canvasWidth);
   const canvasHeight = useShowStore((s) => s.canvasHeight);
   const outputs = useShowStore((s) => s.outputs);
+  const layers = useShowStore((s) => s.layers);
+  const columns = useShowStore((s) => s.columns);
+  const activeColumnId = useShowStore((s) => s.activeColumnId);
   const selection = useShowStore((s) => s.selection);
   const setSelection = useShowStore((s) => s.setSelection);
   const updateOutput = useShowStore((s) => s.updateOutput);
@@ -37,6 +40,9 @@ export const CanvasMapper: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragMode>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [showLayers, setShowLayers] = useState(true);
+
+  const activeColumn = columns.find((c) => c.id === activeColumnId);
 
   const selectedOutput =
     (selection?.type === "output"
@@ -96,15 +102,25 @@ export const CanvasMapper: React.FC = () => {
         <div>
           <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
             <LayoutGrid className="w-4 h-4 text-cyan-400" />
-            Canvas Mapping (Output Slices on {canvasWidth}×{canvasHeight} Master Canvas)
+            Canvas Mapping (Output Slices & Active Layers on {canvasWidth}×{canvasHeight})
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Drag any output box to position its canvas slice, or drag its bottom-right handle to resize. Ideal for multi-projector blends & LED processors.
+            Drag any output box to position its canvas slice, or drag its bottom-right handle to resize. Active cue layers are shown underneath for alignment.
           </p>
         </div>
 
-        {/* Output Selector Pills */}
+        {/* Output Selector Pills + Show Layers toggle */}
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={() => setShowLayers((v) => !v)}
+            className={`px-2 py-1 rounded text-[11px] font-medium border transition ${
+              showLayers
+                ? "bg-purple-500/20 text-purple-200 border-purple-400/60"
+                : "bg-[#0d111a] text-slate-400 border-[#232c40] hover:text-slate-200"
+            }`}
+          >
+            {showLayers ? "Layers Visible" : "Show Layers"}
+          </button>
           {outputs.map((out, idx) => {
             const col = OUTPUT_COLORS[idx % OUTPUT_COLORS.length];
             const isSel = selectedOutput?.id === out.id;
@@ -152,6 +168,39 @@ export const CanvasMapper: React.FC = () => {
           {/* Center Crosshair */}
           <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/10 pointer-events-none" />
           <div className="absolute top-1/2 left-0 right-0 h-px bg-white/10 pointer-events-none" />
+
+          {/* Active Cue Layer Footprints (Reference Underlay) */}
+          {showLayers &&
+            activeColumn &&
+            layers.map((layer) => {
+              const clip = activeColumn.clips[layer.id];
+              if (!clip || clip.kind === "empty" || layer.muted) return null;
+              const boxW = Math.max(5, Math.min(200, clip.scaleX * 100));
+              const boxH = Math.max(5, Math.min(200, clip.scaleY * 100));
+              const leftPct = (0.5 + clip.offsetX) * 100 - boxW / 2;
+              const topPct = (0.5 + clip.offsetY) * 100 - boxH / 2;
+              return (
+                <div
+                  key={`layer-ref-${layer.id}`}
+                  style={{
+                    left: `${leftPct}%`,
+                    top: `${topPct}%`,
+                    width: `${boxW}%`,
+                    height: `${boxH}%`,
+                    borderColor: `${layer.color}99`,
+                    backgroundColor: `${layer.color}14`,
+                  }}
+                  className="pointer-events-none absolute border border-dashed rounded-sm flex items-start justify-end p-1 z-[5]"
+                >
+                  <span
+                    className="px-1 py-0.5 rounded bg-black/60 text-[8px] font-mono"
+                    style={{ color: layer.color }}
+                  >
+                    {layer.name}
+                  </span>
+                </div>
+              );
+            })}
 
           {/* Output Slice Rectangles */}
           {outputs.map((out, idx) => {

@@ -344,15 +344,6 @@ export const DashboardGrid: React.FC = () => {
                           >
                             <Copy className="w-3 h-3" />
                           </button>
-                          {columns.length > 1 && (
-                            <button
-                              onClick={() => removeColumn(col.id)}
-                              className="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
-                              title="Delete Column"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          )}
                         </div>
                       </div>
 

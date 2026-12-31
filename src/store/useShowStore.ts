@@ -55,6 +55,7 @@ const uid = (prefix: string) => `${prefix}-${++idCounter}-${Math.random().toStri
 function makeClip(partial: Partial<ClipItem> & Pick<ClipItem, "name" | "kind">): ClipItem {
   return {
     id: uid("clip"),
+    startTime: 0,
     inPoint: 0,
     outPoint: 0,
     duration: 30,
@@ -67,6 +68,7 @@ function makeClip(partial: Partial<ClipItem> & Pick<ClipItem, "name" | "kind">):
     offsetX: 0,
     offsetY: 0,
     rotation: 0,
+    crop: { left: 0, right: 0, top: 0, bottom: 0 },
     colorGrade: { ...DEFAULT_COLOR_GRADE },
     ...partial,
   };
@@ -877,6 +879,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         offsetX: existing?.offsetX ?? 0,
         offsetY: existing?.offsetY ?? 0,
         rotation: existing?.rotation ?? 0,
+        crop: existing?.crop ? { ...existing.crop } : { left: 0, right: 0, top: 0, bottom: 0 },
       })
     );
     set({ selection: { type: "clip", columnId, layerId } });

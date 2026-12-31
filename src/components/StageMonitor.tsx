@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Crosshair, Grid3x3, RotateCcw, Rewind, FastForward, Scissors } from "lucide-react";
+import { Crosshair, Grid3x3, RotateCcw, Rewind, FastForward, Scissors, Move } from "lucide-react";
 import {
   CompositorEngine,
   hexToRgbNorm,
@@ -12,6 +12,35 @@ import { useShowStore } from "../store/useShowStore";
 import type { ClipItem, CornerPin, Layer } from "../types/show";
 
 type CornerKey = "tl" | "tr" | "br" | "bl";
+
+type LayerMapDrag =
+  | {
+      mode: "move" | "scale";
+      columnId: string;
+      layerId: string;
+      startX: number;
+      startY: number;
+      origOffsetX: number;
+      origOffsetY: number;
+      origScaleX: number;
+      origScaleY: number;
+    }
+  | null;
+
+type NleClipDrag =
+  | {
+      mode: "move" | "trimIn" | "trimOut";
+      columnId: string;
+      layerId: string;
+      startClientX: number;
+      laneWidth: number;
+      totalDur: number;
+      origStart: number;
+      origIn: number;
+      origOut: number;
+      clipDur: number;
+    }
+  | null;
 
 function resolveGpuGenerator(clip: ClipItem): GpuShaderGenerator {
   if (clip.kind === "solid") return "solid";
@@ -32,7 +61,13 @@ export const StageMonitor: React.FC = () => {
   const poolRef = useRef<MediaPool | null>(null);
   const [gpuLabel, setGpuLabel] = useState<string>("WebGL2 GPU");
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
+  const [showLayerMap, setShowLayerMap] = useState(false);
+  const layerMapDragRef = useRef<LayerMapDrag>(null);
+  const [activeLayerDragId, setActiveLayerDragId] = useState<string | null>(null);
   const [trimDragMode, setTrimDragMode] = useState<"scrub" | "in" | "out" | null>(null);
+  const nleDragRef = useRef<NleClipDrag>(null);
+  const [activeNleDrag, setActiveNleDrag] = useState<string | null>(null);
+  const [timelineZoom, setTimelineZoom] = useState<number>(1);
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const canvasWidth = useShowStore((s) => s.canvasWidth);
@@ -79,6 +114,44 @@ export const StageMonitor: React.FC = () => {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // Global pointer handlers for NLE per-layer clip timing drags (move startTime / trim left / trim right)
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = nleDragRef.current;
+      if (!d) return;
+      const dt = ((e.clientX - d.startClientX) / Math.max(1, d.laneWidth)) * d.totalDur;
+      if (d.mode === "move") {
+        const nextStart = Number(Math.max(0, Math.min(d.totalDur - 0.5, d.origStart + dt)).toFixed(2));
+        updateClip(d.columnId, d.layerId, { startTime: nextStart });
+      } else if (d.mode === "trimIn") {
+        const maxDelta = d.origOut - d.origIn - 0.5;
+        const clampedDt = Math.max(-d.origIn, Math.min(maxDelta, dt));
+        const nextIn = Number(Math.max(0, d.origIn + clampedDt).toFixed(2));
+        const nextStart = Number(Math.max(0, d.origStart + clampedDt).toFixed(2));
+        updateClip(d.columnId, d.layerId, { inPoint: nextIn, startTime: nextStart });
+      } else if (d.mode === "trimOut") {
+        const nextOut = Number(
+          Math.max(d.origIn + 0.5, Math.min(d.clipDur, d.origOut + dt)).toFixed(2)
+        );
+        updateClip(d.columnId, d.layerId, { outPoint: nextOut });
+      }
+    };
+    const onUp = () => {
+      if (!nleDragRef.current) return;
+      nleDragRef.current = null;
+      setActiveNleDrag(null);
+      document.body.style.cursor = "";
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [updateClip]);
 
   const safeCw = Math.max(1, canvasWidth || 1920);
   const safeCh = Math.max(1, canvasHeight || 1080);
@@ -269,11 +342,24 @@ export const StageMonitor: React.FC = () => {
         opacityMult: number
       ) => {
         if (!col || opacityMult <= 0.001) return;
+        const cueTime = Math.max(0, state.activeVideoTime);
         for (const layer of state.layers) {
           if (layer.muted) continue;
           if (hasSolo && !layer.solo) continue;
           const clip = col.clips[layer.id];
           if (!clip || clip.kind === "empty") continue;
+
+          // Respect NLE timeline startTime offset (and non-looping clip end)
+          const clipStart = Math.max(0, clip.startTime ?? 0);
+          if (clipStart > 0.02 && cueTime < clipStart) {
+            continue;
+          }
+          if (clip.loopMode !== "loop" && clip.outPoint > clip.inPoint) {
+            const clipEnd = clipStart + (clip.outPoint - clip.inPoint);
+            if (cueTime > clipEnd + 0.05) {
+              continue;
+            }
+          }
 
           const gpuGen = engine.backendName === "WebGL2" ? resolveGpuGenerator(clip) : "none";
           let src: TexImageSource | null = null;
@@ -300,6 +386,7 @@ export const StageMonitor: React.FC = () => {
             offsetX: clip.offsetX,
             offsetY: clip.offsetY,
             rotation: clip.rotation,
+            crop: clip.crop,
             colorGrade: clip.colorGrade,
           });
         }
@@ -348,10 +435,35 @@ export const StageMonitor: React.FC = () => {
     };
   }, []);
 
-  // Dragging corner-pin handles on the stage monitor
+  // Dragging corner-pin handles OR interactive Layer Map boxes on the stage monitor
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!draggingCorner || !containerRef.current || !activePin) return;
+    if (!containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
+
+    // 1. Interactive Layer Mapping (drag to move X/Y or corner-drag to scale)
+    const ldrag = layerMapDragRef.current;
+    if (ldrag) {
+      const dx = (e.clientX - ldrag.startX) / Math.max(1, rect.width);
+      const dy = (e.clientY - ldrag.startY) / Math.max(1, rect.height);
+      if (ldrag.mode === "move") {
+        updateClip(ldrag.columnId, ldrag.layerId, {
+          offsetX: Number(Math.max(-1, Math.min(1, ldrag.origOffsetX + dx)).toFixed(3)),
+          offsetY: Number(Math.max(-1, Math.min(1, ldrag.origOffsetY + dy)).toFixed(3)),
+        });
+      } else {
+        // Uniform scale from bottom-right handle (2x delta since centered at 0.5, 0.5)
+        const delta = Math.max(dx, dy) * 2;
+        const nextScale = Number(Math.max(0.1, Math.min(2.5, ldrag.origScaleX + delta)).toFixed(3));
+        updateClip(ldrag.columnId, ldrag.layerId, {
+          scaleX: nextScale,
+          scaleY: nextScale,
+        });
+      }
+      return;
+    }
+
+    // 2. Corner-Pin Warping
+    if (!draggingCorner || !activePin) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     const nextPin: CornerPin = { ...activePin, [draggingCorner]: [nx, ny] };
@@ -424,6 +536,18 @@ export const StageMonitor: React.FC = () => {
             Guides
           </button>
           <button
+            onClick={() => setShowLayerMap((v) => !v)}
+            className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 transition ${
+              showLayerMap
+                ? "bg-purple-500/25 text-purple-200 border border-purple-400/60"
+                : "text-slate-400 hover:text-slate-200 bg-[#181e2c]"
+            }`}
+            title="Toggle Interactive Layer Mapping on Canvas (Drag to move X/Y & corner to scale)"
+          >
+            <Move className="w-3 h-3" />
+            Layer Map
+          </button>
+          <button
             onClick={toggleCornerPinHandles}
             className={`px-2 py-0.5 rounded text-[10px] font-medium flex items-center gap-1 transition ${
               showCornerPinHandles
@@ -462,8 +586,16 @@ export const StageMonitor: React.FC = () => {
         <div
           ref={containerRef}
           onPointerMove={handlePointerMove}
-          onPointerUp={() => setDraggingCorner(null)}
-          onPointerLeave={() => setDraggingCorner(null)}
+          onPointerUp={() => {
+            setDraggingCorner(null);
+            layerMapDragRef.current = null;
+            setActiveLayerDragId(null);
+          }}
+          onPointerCancel={() => {
+            setDraggingCorner(null);
+            layerMapDragRef.current = null;
+            setActiveLayerDragId(null);
+          }}
           style={{
             width: fitSize.w,
             height: fitSize.h,
@@ -476,6 +608,105 @@ export const StageMonitor: React.FC = () => {
             height={internalRes.h}
             className="w-full h-full block"
           />
+
+          {/* Interactive Layer Mapping Overlay (drag layers directly on canvas for X/Y & Scale) */}
+          {showLayerMap && activeColumn && (
+            <div className="absolute inset-0 z-10">
+              {layers.map((layer, idx) => {
+                const clip = activeColumn.clips[layer.id];
+                if (!clip || clip.kind === "empty" || layer.muted) return null;
+                const isSel =
+                  selection?.type === "clip" &&
+                  selection.columnId === activeColumn.id &&
+                  selection.layerId === layer.id;
+                const boxW = Math.max(8, Math.min(200, clip.scaleX * 100));
+                const boxH = Math.max(8, Math.min(200, clip.scaleY * 100));
+                const leftPct = (0.5 + clip.offsetX) * 100 - boxW / 2;
+                const topPct = (0.5 + clip.offsetY) * 100 - boxH / 2;
+                const pxX = Math.round(clip.offsetX * safeCw);
+                const pxY = Math.round(clip.offsetY * safeCh);
+
+                return (
+                  <div
+                    key={layer.id}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setSelection({
+                        type: "clip",
+                        columnId: activeColumn.id,
+                        layerId: layer.id,
+                      });
+                      containerRef.current?.setPointerCapture(e.pointerId);
+                      setActiveLayerDragId(layer.id);
+                      layerMapDragRef.current = {
+                        mode: "move",
+                        columnId: activeColumn.id,
+                        layerId: layer.id,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        origOffsetX: clip.offsetX,
+                        origOffsetY: clip.offsetY,
+                        origScaleX: clip.scaleX,
+                        origScaleY: clip.scaleY,
+                      };
+                    }}
+                    style={{
+                      left: `${leftPct}%`,
+                      top: `${topPct}%`,
+                      width: `${boxW}%`,
+                      height: `${boxH}%`,
+                      borderColor: layer.color,
+                      backgroundColor: isSel ? `${layer.color}22` : `${layer.color}10`,
+                      zIndex: isSel ? 30 : 15 + idx,
+                    }}
+                    className={`absolute border-2 rounded-sm cursor-move flex flex-col justify-between p-1 ${
+                      activeLayerDragId === layer.id ? "ring-2 ring-white/80" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[9px] font-mono text-white pointer-events-none">
+                      <span
+                        className="px-1 py-0.5 rounded bg-black/75 font-sans font-bold truncate"
+                        style={{ color: layer.color }}
+                      >
+                        {layer.name}
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-black/75 shrink-0">
+                        X:{pxX}px Y:{pxY}px • {Math.round(clip.scaleX * 100)}%
+                      </span>
+                    </div>
+
+                    {/* Bottom-Right Uniform Scale Handle */}
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelection({
+                          type: "clip",
+                          columnId: activeColumn.id,
+                          layerId: layer.id,
+                        });
+                        containerRef.current?.setPointerCapture(e.pointerId);
+                        setActiveLayerDragId(layer.id);
+                        layerMapDragRef.current = {
+                          mode: "scale",
+                          columnId: activeColumn.id,
+                          layerId: layer.id,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origOffsetX: clip.offsetX,
+                          origOffsetY: clip.offsetY,
+                          origScaleX: clip.scaleX,
+                          origScaleY: clip.scaleY,
+                        };
+                      }}
+                      style={{ backgroundColor: layer.color }}
+                      className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-sm border border-white cursor-nwse-resize shadow"
+                      title="Drag corner to scale layer"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Broadcast Action/Title Safe Guides */}
           {showSafeGuides && (
@@ -781,114 +1012,262 @@ export const StageMonitor: React.FC = () => {
               </div>
             </div>
 
-            {/* Multi-Layer Timeline Lanes (each layer in the active cue) */}
-            {layers.length > 0 && (
-              <div className="flex flex-col gap-0.5 max-h-24 overflow-y-auto pt-0.5">
-                {layers.map((layer) => {
-                  const lClip = activeColumn?.clips[layer.id];
-                  const isSel =
-                    selection?.type === "clip" &&
-                    selection.columnId === activeColumn?.id &&
-                    selection.layerId === layer.id;
-                  const lIn = lClip ? Math.max(0, lClip.inPoint || 0) : 0;
-                  const lOut =
-                    lClip && lClip.outPoint > lIn
-                      ? Math.min(dur, lClip.outPoint)
-                      : dur;
-                  const lInPct = Math.max(0, Math.min(100, (lIn / dur) * 100));
-                  const lOutPct = Math.max(lInPct + 2, Math.min(100, (lOut / dur) * 100));
-
-                  return (
-                    <div
-                      key={layer.id}
-                      className="flex items-center gap-1.5 h-5 text-[10px]"
-                    >
-                      {/* Layer Label */}
-                      <button
-                        onClick={() =>
-                          lClip && activeColumn
-                            ? setSelection({
-                                type: "clip",
-                                columnId: activeColumn.id,
-                                layerId: layer.id,
-                              })
-                            : setSelection({ type: "layer", layerId: layer.id })
-                        }
-                        className={`w-36 shrink-0 flex items-center gap-1.5 px-1.5 h-full rounded border truncate text-left transition ${
-                          isSel
-                            ? "bg-[#1a2438] border-cyan-500/50 text-cyan-200"
-                            : "bg-[#0b0f18] border-[#1e2638] text-slate-300 hover:border-slate-500"
-                        } ${layer.muted ? "opacity-45" : ""}`}
-                        title={layer.name}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: layer.color }}
-                        />
-                        <span className="truncate flex-1 font-medium">{layer.name}</span>
-                        {layer.muted && (
-                          <span className="text-[9px] text-rose-400 font-bold">M</span>
-                        )}
-                        {layer.solo && (
-                          <span className="text-[9px] text-amber-300 font-bold">S</span>
-                        )}
-                      </button>
-
-                      {/* Layer Clip Track Lane */}
-                      <div
-                        onPointerDown={(e) => {
-                          if (lClip && activeColumn) {
-                            setSelection({
-                              type: "clip",
-                              columnId: activeColumn.id,
-                              layerId: layer.id,
-                            });
-                          }
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const ratio = Math.max(
-                            0,
-                            Math.min(1, (e.clientX - rect.left) / rect.width)
-                          );
-                          seekActiveVideo(Number((ratio * dur).toFixed(2)));
-                        }}
-                        className="relative flex-1 h-full bg-[#080b11] border border-[#1d2536] rounded overflow-hidden cursor-pointer"
-                      >
-                        {lClip && lClip.kind !== "empty" ? (
-                          <div
-                            style={{
-                              left: `${lInPct}%`,
-                              width: `${Math.max(2, lOutPct - lInPct)}%`,
-                              backgroundColor: `${layer.color}33`,
-                              borderColor: `${layer.color}99`,
-                            }}
-                            className={`absolute top-0 bottom-0 border rounded-sm px-1.5 flex items-center justify-between gap-1 overflow-hidden ${
-                              layer.muted ? "opacity-35" : ""
+            {/* NLE Multi-Layer Timeline (Time Ruler + Draggable Clip Timing & Trim Handles per Layer) */}
+            {layers.length > 0 && (() => {
+              const nleTotalDur = Math.max(dur, 10) / timelineZoom;
+              const tickCount = 6;
+              return (
+                <div className="flex flex-col gap-1 pt-0.5">
+                  {/* NLE Ruler Header + Zoom Controls */}
+                  <div className="flex items-center gap-1.5 h-4 text-[9px] font-mono text-slate-500">
+                    <div className="w-36 shrink-0 flex items-center justify-between px-1">
+                      <span className="uppercase tracking-wider font-bold text-slate-400">
+                        NLE Tracks
+                      </span>
+                      <div className="flex items-center gap-0.5">
+                        {([1, 2, 4] as const).map((z) => (
+                          <button
+                            key={z}
+                            onClick={() => setTimelineZoom(z)}
+                            className={`px-1 rounded text-[9px] transition ${
+                              timelineZoom === z
+                                ? "bg-cyan-500/25 text-cyan-200 font-bold"
+                                : "hover:bg-[#1a2233] text-slate-500"
                             }`}
+                            title={`Timeline Zoom ${z}x`}
                           >
-                            <span className="truncate text-[9px] font-semibold text-slate-100">
-                              {lClip.name}
-                            </span>
-                            <span className="text-[8px] font-mono uppercase text-slate-300/80 shrink-0">
-                              {lClip.kind}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="h-full flex items-center px-2 text-[9px] text-slate-600 italic">
-                            Empty
-                          </div>
-                        )}
-
-                        {/* Synchronized Playhead Line across all layers */}
-                        <div
-                          className="absolute top-0 bottom-0 w-0.5 bg-cyan-300/80 pointer-events-none"
-                          style={{ left: `${pct}%` }}
-                        />
+                            {z}x
+                          </button>
+                        ))}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                    <div className="relative flex-1 h-full border-b border-[#1f283b] overflow-hidden">
+                      {Array.from({ length: tickCount + 1 }).map((_, idx) => {
+                        const frac = idx / tickCount;
+                        const sec = frac * nleTotalDur;
+                        return (
+                          <span
+                            key={idx}
+                            style={{ left: `${frac * 100}%` }}
+                            className="absolute top-0 -translate-x-1/2 text-[8px] text-slate-500"
+                          >
+                            {formatClockShort(sec)}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Per-Layer NLE Lanes */}
+                  <div className="flex flex-col gap-1 max-h-28 overflow-y-auto">
+                    {layers.map((layer) => {
+                      const lClip = activeColumn?.clips[layer.id];
+                      const isSel =
+                        selection?.type === "clip" &&
+                        selection.columnId === activeColumn?.id &&
+                        selection.layerId === layer.id;
+
+                      const lClipFullDur = Math.max(
+                        1,
+                        lClip?.kind === "video"
+                          ? dur
+                          : lClip?.duration && lClip.duration > 0
+                          ? lClip.duration
+                          : dur
+                      );
+                      const lStart = lClip ? Math.max(0, lClip.startTime ?? 0) : 0;
+                      const lIn = lClip ? Math.max(0, lClip.inPoint || 0) : 0;
+                      const lOut =
+                        lClip && lClip.outPoint > lIn
+                          ? Math.min(lClipFullDur, lClip.outPoint)
+                          : lClipFullDur;
+                      const lLen = Math.max(0.5, lOut - lIn);
+
+                      const leftPct = Math.max(0, Math.min(98, (lStart / nleTotalDur) * 100));
+                      const widthPct = Math.max(
+                        3,
+                        Math.min(100 - leftPct, (lLen / nleTotalDur) * 100)
+                      );
+                      const nlePlayheadPct = Math.max(
+                        0,
+                        Math.min(100, (cur / nleTotalDur) * 100)
+                      );
+
+                      return (
+                        <div
+                          key={layer.id}
+                          className="flex items-center gap-1.5 h-6 text-[10px]"
+                        >
+                          {/* Layer Label */}
+                          <button
+                            onClick={() =>
+                              lClip && activeColumn
+                                ? setSelection({
+                                    type: "clip",
+                                    columnId: activeColumn.id,
+                                    layerId: layer.id,
+                                  })
+                                : setSelection({ type: "layer", layerId: layer.id })
+                            }
+                            className={`w-36 shrink-0 flex items-center gap-1.5 px-1.5 h-full rounded border truncate text-left transition ${
+                              isSel
+                                ? "bg-[#1a2438] border-cyan-500/50 text-cyan-200"
+                                : "bg-[#0b0f18] border-[#1e2638] text-slate-300 hover:border-slate-500"
+                            } ${layer.muted ? "opacity-45" : ""}`}
+                            title={layer.name}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: layer.color }}
+                            />
+                            <span className="truncate flex-1 font-medium">{layer.name}</span>
+                            {layer.muted && (
+                              <span className="text-[9px] text-rose-400 font-bold">M</span>
+                            )}
+                            {layer.solo && (
+                              <span className="text-[9px] text-amber-300 font-bold">S</span>
+                            )}
+                          </button>
+
+                          {/* Interactive NLE Clip Track Lane */}
+                          <div
+                            onPointerDown={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const ratio = Math.max(
+                                0,
+                                Math.min(1, (e.clientX - rect.left) / rect.width)
+                              );
+                              seekActiveVideo(Number((ratio * nleTotalDur).toFixed(2)));
+                            }}
+                            className="relative flex-1 h-full bg-[#080b11] border border-[#1d2536] rounded overflow-hidden cursor-pointer"
+                          >
+                            {lClip && lClip.kind !== "empty" && activeColumn ? (
+                              <div
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setSelection({
+                                    type: "clip",
+                                    columnId: activeColumn.id,
+                                    layerId: layer.id,
+                                  });
+                                  const laneEl = e.currentTarget.parentElement;
+                                  const laneWidth = laneEl?.getBoundingClientRect().width ?? 400;
+                                  setActiveNleDrag(`${layer.id}-move`);
+                                  document.body.style.cursor = "grabbing";
+                                  nleDragRef.current = {
+                                    mode: "move",
+                                    columnId: activeColumn.id,
+                                    layerId: layer.id,
+                                    startClientX: e.clientX,
+                                    laneWidth,
+                                    totalDur: nleTotalDur,
+                                    origStart: lStart,
+                                    origIn: lIn,
+                                    origOut: lOut,
+                                    clipDur: lClipFullDur,
+                                  };
+                                }}
+                                style={{
+                                  left: `${leftPct}%`,
+                                  width: `${widthPct}%`,
+                                  backgroundColor: `${layer.color}38`,
+                                  borderColor: isSel ? "#22d3ee" : `${layer.color}aa`,
+                                }}
+                                title={`Drag clip to shift start time (${formatClockShort(lStart)} → ${formatClockShort(lStart + lLen)}) • Drag left/right edges to trim`}
+                                className={`absolute top-0.5 bottom-0.5 border rounded-sm px-2 flex items-center justify-between gap-1 overflow-hidden cursor-grab active:cursor-grabbing ${
+                                  layer.muted ? "opacity-35" : ""
+                                } ${
+                                  activeNleDrag?.startsWith(layer.id)
+                                    ? "ring-1 ring-white/80"
+                                    : ""
+                                }`}
+                              >
+                                {/* Left NLE Trim Handle (In Point) */}
+                                <div
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    setSelection({
+                                      type: "clip",
+                                      columnId: activeColumn.id,
+                                      layerId: layer.id,
+                                    });
+                                    const laneEl = e.currentTarget.parentElement?.parentElement;
+                                    const laneWidth = laneEl?.getBoundingClientRect().width ?? 400;
+                                    setActiveNleDrag(`${layer.id}-in`);
+                                    document.body.style.cursor = "ew-resize";
+                                    nleDragRef.current = {
+                                      mode: "trimIn",
+                                      columnId: activeColumn.id,
+                                      layerId: layer.id,
+                                      startClientX: e.clientX,
+                                      laneWidth,
+                                      totalDur: nleTotalDur,
+                                      origStart: lStart,
+                                      origIn: lIn,
+                                      origOut: lOut,
+                                      clipDur: lClipFullDur,
+                                    };
+                                  }}
+                                  className="absolute left-0 top-0 bottom-0 w-1.5 bg-emerald-400/80 hover:bg-emerald-300 cursor-ew-resize z-10"
+                                  title={`Drag to trim IN (${formatClockShort(lIn)})`}
+                                />
+
+                                <span className="truncate text-[9px] font-semibold text-white pl-1 pointer-events-none">
+                                  {lClip.name}
+                                </span>
+                                <span className="text-[8px] font-mono text-slate-200/90 shrink-0 pr-1 pointer-events-none">
+                                  {formatClockShort(lStart)}–{formatClockShort(lStart + lLen)}
+                                </span>
+
+                                {/* Right NLE Trim Handle (Out Point) */}
+                                <div
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    setSelection({
+                                      type: "clip",
+                                      columnId: activeColumn.id,
+                                      layerId: layer.id,
+                                    });
+                                    const laneEl = e.currentTarget.parentElement?.parentElement;
+                                    const laneWidth = laneEl?.getBoundingClientRect().width ?? 400;
+                                    setActiveNleDrag(`${layer.id}-out`);
+                                    document.body.style.cursor = "ew-resize";
+                                    nleDragRef.current = {
+                                      mode: "trimOut",
+                                      columnId: activeColumn.id,
+                                      layerId: layer.id,
+                                      startClientX: e.clientX,
+                                      laneWidth,
+                                      totalDur: nleTotalDur,
+                                      origStart: lStart,
+                                      origIn: lIn,
+                                      origOut: lOut,
+                                      clipDur: lClipFullDur,
+                                    };
+                                  }}
+                                  className="absolute right-0 top-0 bottom-0 w-1.5 bg-amber-400/80 hover:bg-amber-300 cursor-ew-resize z-10"
+                                  title={`Drag to trim OUT (${formatClockShort(lOut)})`}
+                                />
+                              </div>
+                            ) : (
+                              <div className="h-full flex items-center px-2 text-[9px] text-slate-600 italic">
+                                Empty
+                              </div>
+                            )}
+
+                            {/* Synchronized Playhead Line across all layers */}
+                            <div
+                              className="absolute top-0 bottom-0 w-0.5 bg-cyan-300/85 pointer-events-none z-20"
+                              style={{ left: `${nlePlayheadPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         );
       })()}

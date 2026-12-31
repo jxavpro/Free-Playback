@@ -2,6 +2,7 @@ import type {
   BlendMode,
   CanvasSlice,
   ClipColorGrade,
+  ClipCrop,
   ClipScaleMode,
   CornerPin,
   EdgeBlend,
@@ -39,6 +40,7 @@ export interface RenderLayerInput {
   offsetX: number;
   offsetY: number;
   rotation: number;
+  crop?: ClipCrop;
   colorGrade: ClipColorGrade;
 }
 
@@ -109,6 +111,7 @@ uniform float uLumaKeyThreshold;// 0 = use true alpha channel, >0 = derive alpha
 uniform int uGeneratorType;     // 0 = texture, 1 = solid, 2 = gradient, 3 = pulse, 4 = smpte, 5 = grid
 uniform float uTime;
 uniform vec3 uSolidColor;
+uniform vec4 uCrop;               // (left, right, top, bottom) 0..0.49
 
 vec4 evalGpuGenerator(int gen, vec2 uv, float t) {
   if (gen == 1) {
@@ -204,6 +207,7 @@ vec4 evalGpuGenerator(int gen, vec2 uv, float t) {
 void main() {
   if (uWipeDir == 1 && vUv.x > uWipeCutoff) discard;
   if (uWipeDir == 2 && vUv.x < (1.0 - uWipeCutoff)) discard;
+  if (vUv.x < uCrop.x || vUv.x > (1.0 - uCrop.y) || vUv.y < uCrop.z || vUv.y > (1.0 - uCrop.w)) discard;
 
   // Sample cropped slice of the master canvas
   vec2 slicedUv = vec2(
@@ -493,6 +497,7 @@ export class CompositorEngine {
         "uGeneratorType",
         "uTime",
         "uSolidColor",
+        "uCrop",
       ];
       for (const n of names) {
         this.uniforms[n] = gl.getUniformLocation(program, n);
@@ -732,6 +737,14 @@ export class CompositorEngine {
       gl.uniform1i(this.uniforms.uGeneratorType, genInt);
       gl.uniform1f(this.uniforms.uTime, timeSec);
       gl.uniform3f(this.uniforms.uSolidColor, solid[0], solid[1], solid[2]);
+      const cr = layer.crop;
+      gl.uniform4f(
+        this.uniforms.uCrop,
+        cr?.left ?? 0,
+        cr?.right ?? 0,
+        cr?.top ?? 0,
+        cr?.bottom ?? 0
+      );
 
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
@@ -766,6 +779,7 @@ export class CompositorEngine {
       gl.uniform1i(this.uniforms.uGeneratorType, 0);
       gl.uniform1f(this.uniforms.uTime, timeSec);
       gl.uniform3f(this.uniforms.uSolidColor, 0, 0, 0);
+      gl.uniform4f(this.uniforms.uCrop, 0, 0, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
 

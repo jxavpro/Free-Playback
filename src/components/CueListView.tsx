@@ -24,7 +24,7 @@ export const CueListView: React.FC = () => {
       <div className="h-9 px-3 bg-[#121620] border-b border-[#212838] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2 text-xs text-slate-300 font-medium">
           <ListVideo className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Sequential Cue List (Mitti Mode)</span>
+          <span>Sequential Cue List</span>
           <span className="text-[11px] text-slate-500">
             • Press Spacebar for GO, or double-click any cue row
           </span>
