@@ -503,86 +503,110 @@ export const InspectorPanel: React.FC = () => {
               </div>
             </div>
 
-            {/* Color Grading */}
+            {/* Video Proc Amp (GPU Shader) */}
             <div className="space-y-2 pt-2 border-t border-[#1f2636]">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Color Grading (GPU Shader)
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Video Proc Amp
+                </span>
+                <button
+                  onClick={() =>
+                    updateClip(selectedCol.id, selectedLayer.id, {
+                      colorGrade: {
+                        brightness: 0,
+                        contrast: 1,
+                        saturation: 1,
+                        hue: 0,
+                        gamma: 1,
+                        gain: 1,
+                        lift: 0,
+                        redGain: 1,
+                        greenGain: 1,
+                        blueGain: 1,
+                      },
+                    })
+                  }
+                  className="text-[9px] text-cyan-400 hover:text-cyan-300"
+                  title="Reset all Video Proc Amp parameters to neutral"
+                >
+                  Reset
+                </button>
               </div>
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-slate-400">
-                  <span>Brightness</span>
-                  <span className="font-mono text-slate-200">
-                    {selectedClip.colorGrade.brightness.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-0.5}
-                  max={0.5}
-                  step={0.01}
-                  value={selectedClip.colorGrade.brightness}
-                  onChange={(e) =>
-                    updateClip(selectedCol.id, selectedLayer.id, {
-                      colorGrade: {
-                        ...selectedClip.colorGrade,
-                        brightness: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                  className="pro-fader w-full"
-                />
-              </label>
+              {(
+                [
+                  ["Brightness", "brightness", -0.5, 0.5, 0.01, 0, (v: number) => v.toFixed(2)],
+                  ["Contrast", "contrast", 0.2, 2.0, 0.02, 1, (v: number) => v.toFixed(2)],
+                  ["Saturation", "saturation", 0, 2.0, 0.02, 1, (v: number) => v.toFixed(2)],
+                  ["Hue", "hue", -180, 180, 1, 0, (v: number) => `${Math.round(v)}°`],
+                  ["Gamma", "gamma", 0.2, 3.0, 0.02, 1, (v: number) => v.toFixed(2)],
+                  ["Gain (White)", "gain", 0, 2.0, 0.02, 1, (v: number) => v.toFixed(2)],
+                  ["Lift (Black)", "lift", -0.5, 0.5, 0.01, 0, (v: number) => v.toFixed(2)],
+                ] as const
+              ).map(([label, key, min, max, step, def, fmt]) => {
+                const val = selectedClip.colorGrade[key] ?? def;
+                return (
+                  <label key={key} className="block space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>{label}</span>
+                      <span className="font-mono text-slate-200">{fmt(val)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={val}
+                      onChange={(e) =>
+                        updateClip(selectedCol.id, selectedLayer.id, {
+                          colorGrade: {
+                            ...selectedClip.colorGrade,
+                            [key]: parseFloat(e.target.value),
+                          },
+                        })
+                      }
+                      className="pro-fader w-full"
+                    />
+                  </label>
+                );
+              })}
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-slate-400">
-                  <span>Contrast</span>
-                  <span className="font-mono text-slate-200">
-                    {selectedClip.colorGrade.contrast.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={2}
-                  step={0.02}
-                  value={selectedClip.colorGrade.contrast}
-                  onChange={(e) =>
-                    updateClip(selectedCol.id, selectedLayer.id, {
-                      colorGrade: {
-                        ...selectedClip.colorGrade,
-                        contrast: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                  className="pro-fader w-full"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[10px] text-slate-400">
-                  <span>Saturation</span>
-                  <span className="font-mono text-slate-200">
-                    {selectedClip.colorGrade.saturation.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={2}
-                  step={0.02}
-                  value={selectedClip.colorGrade.saturation}
-                  onChange={(e) =>
-                    updateClip(selectedCol.id, selectedLayer.id, {
-                      colorGrade: {
-                        ...selectedClip.colorGrade,
-                        saturation: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                  className="pro-fader w-full"
-                />
-              </label>
+              {/* RGB Balance Gains */}
+              <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#1b2232]">
+                {(
+                  [
+                    ["R", "redGain", "text-rose-400"],
+                    ["G", "greenGain", "text-emerald-400"],
+                    ["B", "blueGain", "text-sky-400"],
+                  ] as const
+                ).map(([label, key, cls]) => {
+                  const val = selectedClip.colorGrade[key] ?? 1;
+                  return (
+                    <label key={key} className="block space-y-0.5">
+                      <div className="flex justify-between text-[9px]">
+                        <span className={`font-bold ${cls}`}>{label}</span>
+                        <span className="font-mono text-slate-300">{val.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.02}
+                        value={val}
+                        onChange={(e) =>
+                          updateClip(selectedCol.id, selectedLayer.id, {
+                            colorGrade: {
+                              ...selectedClip.colorGrade,
+                              [key]: parseFloat(e.target.value),
+                            },
+                          })
+                        }
+                        className="pro-fader w-full"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
             </div>
           </>
         )}

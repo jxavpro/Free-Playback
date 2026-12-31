@@ -36,6 +36,13 @@ export interface ClipColorGrade {
   brightness: number; // -1 to 1, default 0
   contrast: number;   // 0 to 2, default 1
   saturation: number; // 0 to 2, default 1
+  hue?: number;       // -180 to 180 degrees, default 0
+  gamma?: number;     // 0.2 to 3.0, default 1
+  gain?: number;      // 0 to 2.0 (White Level), default 1
+  lift?: number;      // -0.5 to 0.5 (Black Level / Pedestal), default 0
+  redGain?: number;   // 0 to 2.0, default 1
+  greenGain?: number; // 0 to 2.0, default 1
+  blueGain?: number;  // 0 to 2.0, default 1
 }
 
 export interface ClipCrop {
@@ -162,6 +169,12 @@ export interface DeckLinkConfig {
   pixelFormat: string;
   keyMode: "off" | "external" | "internal";
   audioChannels: number;
+  /** Optional OutputConfig.id whose canvas slice DeckLink mirrors (null = Full Canvas) */
+  sourceOutputId?: string | null;
+  /** Custom canvas slice for DeckLink SDI output */
+  slice?: CanvasSlice;
+  /** Optional path to a custom FFmpeg binary compiled with --enable-decklink */
+  customFfmpegPath?: string;
 }
 
 export interface DeckLinkStatus {

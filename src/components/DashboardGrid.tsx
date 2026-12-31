@@ -3,6 +3,8 @@ import {
   Plus,
   Trash2,
   Copy,
+  ClipboardPaste,
+  FastForward,
   Film,
   Image as ImageIcon,
   Camera,
@@ -20,6 +22,13 @@ import { ClipThumbnail } from "./ClipThumbnail";
 import type { BlendMode, ClipItem, TestPatternType } from "../types/show";
 
 const BLEND_MODES: BlendMode[] = ["normal", "add", "screen", "multiply", "overlay"];
+
+const COL_SIZE_PRESETS: { label: string; width: number }[] = [
+  { label: "S", width: 140 },
+  { label: "M", width: 184 },
+  { label: "L", width: 248 },
+  { label: "XL", width: 320 },
+];
 
 const COLOR_SWATCHES = [
   "#0ea5e9", // Sky
@@ -47,7 +56,7 @@ const PATTERN_PRESETS: { pattern: TestPatternType; label: string }[] = [
 ];
 
 type ContextMenuState =
-  | { kind: "column"; columnId: string; x: number; y: number }
+  | { kind: "column"; columnId: string; layerId?: string; x: number; y: number }
   | { kind: "layer"; layerId: string; x: number; y: number }
   | null;
 
@@ -57,6 +66,7 @@ export const DashboardGrid: React.FC = () => {
   const outputs = useShowStore((s) => s.outputs);
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const selection = useShowStore((s) => s.selection);
+  const copiedClip = useShowStore((s) => s.copiedClip);
 
   const triggerColumn = useShowStore((s) => s.triggerColumn);
   const setSelection = useShowStore((s) => s.setSelection);
@@ -69,6 +79,9 @@ export const DashboardGrid: React.FC = () => {
   const updateColumn = useShowStore((s) => s.updateColumn);
   const reorderColumns = useShowStore((s) => s.reorderColumns);
   const setClip = useShowStore((s) => s.setClip);
+  const copyClip = useShowStore((s) => s.copyClip);
+  const pasteClip = useShowStore((s) => s.pasteClip);
+  const moveClip = useShowStore((s) => s.moveClip);
   const assignMediaClip = useShowStore((s) => s.assignMediaClip);
   const assignPatternClip = useShowStore((s) => s.assignPatternClip);
   const assignCameraClip = useShowStore((s) => s.assignCameraClip);
@@ -77,58 +90,138 @@ export const DashboardGrid: React.FC = () => {
   const [pickerCell, setPickerCell] = useState<{ columnId: string; layerId: string } | null>(null);
   const [draggingColId, setDraggingColId] = useState<string | null>(null);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
+  const [draggingClipCell, setDraggingClipCell] = useState<{
+    columnId: string;
+    layerId: string;
+  } | null>(null);
+  const [dragOverClipCell, setDragOverClipCell] = useState<{
+    columnId: string;
+    layerId: string;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
-  // Pointer-based column reorder (works reliably in Tauri v2 WebView2 where HTML5 drag is intercepted)
+  // Pointer-based column reorder & clip drag-and-drop (works reliably in Tauri v2 WebView2 where HTML5 drag is intercepted)
   const reorderDragRef = useRef<{
     colId: string;
     startX: number;
     started: boolean;
     overId: string | null;
   } | null>(null);
+  const clipDragRef = useRef<{
+    fromColId: string;
+    fromLayerId: string;
+    startX: number;
+    startY: number;
+    started: boolean;
+    overColId: string | null;
+    overLayerId: string | null;
+  } | null>(null);
   const suppressNextClickRef = useRef(false);
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
+      // 1. Column header drag-to-reorder
       const drag = reorderDragRef.current;
-      if (!drag) return;
-      if (!drag.started && Math.abs(e.clientX - drag.startX) >= 6) {
-        drag.started = true;
-        setDraggingColId(drag.colId);
-        document.body.style.cursor = "grabbing";
-      }
-      if (!drag.started) return;
-      const els = document.elementsFromPoint(e.clientX, e.clientY);
-      let hitColId: string | null = null;
-      for (const el of els) {
-        const cid = el.getAttribute("data-col-header-id") || el.getAttribute("data-drop-col");
-        if (cid) {
-          hitColId = cid;
-          break;
+      if (drag) {
+        if (!drag.started && Math.abs(e.clientX - drag.startX) >= 6) {
+          drag.started = true;
+          setDraggingColId(drag.colId);
+          document.body.style.cursor = "grabbing";
         }
+        if (!drag.started) return;
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        let hitColId: string | null = null;
+        for (const el of els) {
+          const cid = el.getAttribute("data-col-header-id") || el.getAttribute("data-drop-col");
+          if (cid) {
+            hitColId = cid;
+            break;
+          }
+        }
+        if (hitColId !== drag.overId) {
+          drag.overId = hitColId;
+          setDragOverColId(hitColId);
+        }
+        return;
       }
-      if (hitColId !== drag.overId) {
-        drag.overId = hitColId;
-        setDragOverColId(hitColId);
+
+      // 2. Clip content drag-and-drop between cells/columns
+      const cdrag = clipDragRef.current;
+      if (cdrag) {
+        if (
+          !cdrag.started &&
+          Math.hypot(e.clientX - cdrag.startX, e.clientY - cdrag.startY) >= 6
+        ) {
+          cdrag.started = true;
+          setDraggingClipCell({ columnId: cdrag.fromColId, layerId: cdrag.fromLayerId });
+          document.body.style.cursor = e.altKey ? "copy" : "grabbing";
+        }
+        if (!cdrag.started) return;
+        document.body.style.cursor = e.altKey ? "copy" : "grabbing";
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        let hitCol: string | null = null;
+        let hitLayer: string | null = null;
+        for (const el of els) {
+          const cid = el.getAttribute("data-drop-col");
+          const lid = el.getAttribute("data-drop-layer");
+          if (cid && lid) {
+            hitCol = cid;
+            hitLayer = lid;
+            break;
+          }
+        }
+        if (hitCol !== cdrag.overColId || hitLayer !== cdrag.overLayerId) {
+          cdrag.overColId = hitCol;
+          cdrag.overLayerId = hitLayer;
+          setDragOverClipCell(hitCol && hitLayer ? { columnId: hitCol, layerId: hitLayer } : null);
+        }
       }
     };
 
-    const finishDrag = () => {
+    const finishDrag = (e: PointerEvent) => {
       const drag = reorderDragRef.current;
-      if (!drag) return;
-      reorderDragRef.current = null;
-      document.body.style.cursor = "";
-      if (drag.started) {
-        suppressNextClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-        }, 60);
-        if (drag.overId && drag.overId !== drag.colId) {
-          reorderColumns(drag.colId, drag.overId);
+      if (drag) {
+        reorderDragRef.current = null;
+        document.body.style.cursor = "";
+        if (drag.started) {
+          suppressNextClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 60);
+          if (drag.overId && drag.overId !== drag.colId) {
+            reorderColumns(drag.colId, drag.overId);
+          }
         }
+        setDraggingColId(null);
+        setDragOverColId(null);
       }
-      setDraggingColId(null);
-      setDragOverColId(null);
+
+      const cdrag = clipDragRef.current;
+      if (cdrag) {
+        clipDragRef.current = null;
+        document.body.style.cursor = "";
+        if (cdrag.started) {
+          suppressNextClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextClickRef.current = false;
+          }, 60);
+          if (
+            cdrag.overColId &&
+            cdrag.overLayerId &&
+            (cdrag.overColId !== cdrag.fromColId || cdrag.overLayerId !== cdrag.fromLayerId)
+          ) {
+            moveClip(
+              cdrag.fromColId,
+              cdrag.fromLayerId,
+              cdrag.overColId,
+              cdrag.overLayerId,
+              e.altKey
+            );
+          }
+        }
+        setDraggingClipCell(null);
+        setDragOverClipCell(null);
+      }
     };
 
     window.addEventListener("pointermove", onPointerMove);
@@ -139,7 +232,7 @@ export const DashboardGrid: React.FC = () => {
       window.removeEventListener("pointerup", finishDrag);
       window.removeEventListener("pointercancel", finishDrag);
     };
-  }, [reorderColumns]);
+  }, [reorderColumns, moveClip]);
 
   // Dismiss context menu on outside click or Escape
   useEffect(() => {
@@ -212,15 +305,40 @@ export const DashboardGrid: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#0d1017] overflow-hidden">
       {/* Toolbar */}
-      <div className="h-9 px-3 bg-[#121620] border-b border-[#212838] flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2 text-xs text-slate-300 font-medium">
-          <Layers className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Column Dashboard</span>
-          <span className="text-[11px] text-slate-500">
-            • Drag & drop MP4/MOV/PNG onto any cell, or click column header to GO
+      <div className="h-9 px-3 bg-[#121620] border-b border-[#212838] flex items-center justify-between shrink-0 gap-2">
+        <div className="flex items-center gap-2 text-xs text-slate-300 font-medium min-w-0">
+          <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span className="shrink-0">Column Dashboard</span>
+          <span className="text-[11px] text-slate-500 truncate hidden lg:inline">
+            • Drag clips between cells (Alt+drag to copy) • Ctrl+C / Ctrl+V • Right-click for options
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Column Sizing Presets (S / M / L / XL) */}
+          <div
+            className="flex items-center bg-[#0d111a] border border-[#232b3e] rounded p-0.5"
+            title="Column size presets (or drag column border)"
+          >
+            <span className="px-1.5 text-[9px] uppercase tracking-wider text-slate-500 font-bold">
+              Size
+            </span>
+            {COL_SIZE_PRESETS.map((preset) => {
+              const active = Math.abs(colWidth - preset.width) <= 16;
+              return (
+                <button
+                  key={preset.label}
+                  onClick={() => setColWidth(preset.width)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold transition ${
+                    active
+                      ? "bg-cyan-500/25 text-cyan-200 border border-cyan-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
           <button
             onClick={addLayer}
             className="px-2.5 py-1 rounded bg-[#1b2233] hover:bg-[#252f47] text-[11px] font-medium text-slate-200 flex items-center gap-1 transition"
@@ -270,7 +388,7 @@ export const DashboardGrid: React.FC = () => {
                     data-col-header-id={col.id}
                     onPointerDown={(e) => {
                       if (e.button !== 0 || colDragRef.current) return;
-                      // Ignore clicks on action buttons (duplicate / delete)
+                      // Ignore clicks on action buttons (duplicate / auto)
                       if ((e.target as HTMLElement).closest("[data-col-action]")) return;
                       reorderDragRef.current = {
                         colId: col.id,
@@ -287,7 +405,7 @@ export const DashboardGrid: React.FC = () => {
                         kind: "column",
                         columnId: col.id,
                         x: Math.min(e.clientX, window.innerWidth - 230),
-                        y: Math.min(e.clientY, window.innerHeight - 230),
+                        y: Math.min(e.clientY, window.innerHeight - 260),
                       });
                     }}
                     className={`relative border-b border-r border-[#232a3b] p-0 align-top select-none transition ${
@@ -338,6 +456,24 @@ export const DashboardGrid: React.FC = () => {
                         </button>
 
                         <div data-col-action className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            onClick={() =>
+                              updateColumn(col.id, { autoFollow: !col.autoFollow })
+                            }
+                            className={`px-1 py-0.5 rounded text-[9px] font-mono font-bold flex items-center gap-0.5 transition ${
+                              col.autoFollow
+                                ? "bg-amber-500/25 text-amber-300 border border-amber-500/50"
+                                : "text-slate-500 hover:text-slate-300 hover:bg-[#252e42]"
+                            }`}
+                            title={
+                              col.autoFollow
+                                ? "Auto-Advance ON: advances to next column when clip ends (click to disable)"
+                                : "Enable Auto-Advance to next column when clip finishes"
+                            }
+                          >
+                            <FastForward className="w-2.5 h-2.5" />
+                            {col.autoFollow ? "AUTO" : ""}
+                          </button>
                           <button
                             onClick={() => duplicateColumn(col.id)}
                             className="p-1 rounded hover:bg-[#252e42] text-slate-400 hover:text-slate-200"
@@ -553,6 +689,13 @@ export const DashboardGrid: React.FC = () => {
                       selection?.type === "clip" &&
                       selection.columnId === col.id &&
                       selection.layerId === layer.id;
+                    const isDraggingThisClip =
+                      draggingClipCell?.columnId === col.id &&
+                      draggingClipCell?.layerId === layer.id;
+                    const isDragOverThisClip =
+                      dragOverClipCell?.columnId === col.id &&
+                      dragOverClipCell?.layerId === layer.id &&
+                      !isDraggingThisClip;
 
                     return (
                       <td
@@ -564,29 +707,55 @@ export const DashboardGrid: React.FC = () => {
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
-                          setSelection({ type: "column", columnId: col.id });
+                          setSelection({
+                            type: "clip",
+                            columnId: col.id,
+                            layerId: layer.id,
+                          });
                           setContextMenu({
                             kind: "column",
                             columnId: col.id,
-                            x: Math.min(e.clientX, window.innerWidth - 230),
-                            y: Math.min(e.clientY, window.innerHeight - 230),
+                            layerId: layer.id,
+                            x: Math.min(e.clientX, window.innerWidth - 236),
+                            y: Math.min(e.clientY, window.innerHeight - 320),
                           });
                         }}
-                        className={`border-b border-r border-[#232a3b] p-1.5 align-top relative ${
-                          isColActive ? "bg-emerald-500/[0.04]" : ""
+                        className={`border-b border-r border-[#232a3b] p-1.5 align-top relative transition ${
+                          isDragOverThisClip
+                            ? "ring-2 ring-inset ring-cyan-400 bg-cyan-500/20"
+                            : isColActive
+                            ? "bg-emerald-500/[0.04]"
+                            : ""
                         }`}
                       >
                         {clip ? (
                           <div
-                            onClick={() =>
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              if ((e.target as HTMLElement).closest("[data-clip-action]")) return;
+                              clipDragRef.current = {
+                                fromColId: col.id,
+                                fromLayerId: layer.id,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                started: false,
+                                overColId: null,
+                                overLayerId: null,
+                              };
+                            }}
+                            onClick={() => {
+                              if (suppressNextClickRef.current) return;
                               setSelection({
                                 type: "clip",
                                 columnId: col.id,
                                 layerId: layer.id,
-                              })
-                            }
+                              });
+                            }}
                             onDoubleClick={() => triggerColumn(col.id)}
-                            className={`relative overflow-hidden h-[var(--fpb-cell-h)] rounded-md p-2 flex flex-col justify-between cursor-pointer border transition ${
+                            title="Drag to move clip to another cell (Alt+drag to copy) • Ctrl+C / Ctrl+V • Double-click to GO"
+                            className={`relative overflow-hidden h-[var(--fpb-cell-h)] rounded-md p-2 flex flex-col justify-between cursor-grab active:cursor-grabbing select-none border transition ${
+                              isDraggingThisClip ? "opacity-40" : ""
+                            } ${
                               isCellSelected
                                 ? "bg-[#1c263b] border-cyan-400 shadow shadow-cyan-500/20"
                                 : isColActive
@@ -607,6 +776,7 @@ export const DashboardGrid: React.FC = () => {
                                 </span>
                               </div>
                               <button
+                                data-clip-action
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setClip(col.id, layer.id, null);
@@ -632,18 +802,29 @@ export const DashboardGrid: React.FC = () => {
                           </div>
                         ) : (
                           <button
-                            onClick={() =>
+                            onClick={() => {
+                              setSelection({
+                                type: "clip",
+                                columnId: col.id,
+                                layerId: layer.id,
+                              });
                               setPickerCell(
                                 pickerCell?.columnId === col.id &&
                                   pickerCell?.layerId === layer.id
                                   ? null
                                   : { columnId: col.id, layerId: layer.id }
-                              )
-                            }
-                            className="w-full h-[var(--fpb-cell-h)] rounded-md border border-dashed border-[#242c3e] hover:border-cyan-500/50 hover:bg-[#141a27] flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-cyan-300 transition"
+                              );
+                            }}
+                            className={`w-full h-[var(--fpb-cell-h)] rounded-md border border-dashed flex flex-col items-center justify-center gap-1 transition ${
+                              isCellSelected
+                                ? "border-cyan-400 bg-[#141d2d] text-cyan-300"
+                                : "border-[#242c3e] hover:border-cyan-500/50 hover:bg-[#141a27] text-slate-500 hover:text-cyan-300"
+                            }`}
                           >
                             <Plus className="w-4 h-4" />
-                            <span className="text-[10px]">Add Media</span>
+                            <span className="text-[10px]">
+                              {copiedClip && isCellSelected ? "Ctrl+V or Add" : "Add Media"}
+                            </span>
                           </button>
                         )}
 
@@ -707,7 +888,7 @@ export const DashboardGrid: React.FC = () => {
         </table>
       </div>
 
-      {/* Right-Click Context Menu: Change Column / Layer Color & Actions */}
+      {/* Right-Click Context Menu: Clip Copy/Paste, Column / Layer Color & Actions */}
       {contextMenu && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
@@ -717,8 +898,65 @@ export const DashboardGrid: React.FC = () => {
           {contextMenu.kind === "column" ? (() => {
             const col = columns.find((c) => c.id === contextMenu.columnId);
             if (!col) return null;
+            const ctxLayerId = contextMenu.layerId;
+            const ctxClip = ctxLayerId ? col.clips[ctxLayerId] : null;
             return (
               <div className="space-y-2">
+                {ctxLayerId && (
+                  <div className="pb-1.5 border-b border-[#232c42] flex flex-col gap-0.5">
+                    <div className="text-[9px] font-bold uppercase tracking-wider text-slate-500 px-1 mb-0.5">
+                      Clip Content
+                    </div>
+                    {ctxClip && (
+                      <button
+                        onClick={() => {
+                          copyClip(col.id, ctxLayerId);
+                          setContextMenu(null);
+                        }}
+                        className="w-full px-2 py-1.5 rounded hover:bg-[#222c42] text-left text-slate-200 flex items-center justify-between"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Copy className="w-3 h-3 text-cyan-400" />
+                          Copy Clip
+                        </span>
+                        <span className="text-[9px] font-mono text-slate-500">Ctrl+C</span>
+                      </button>
+                    )}
+                    <button
+                      disabled={!copiedClip}
+                      onClick={() => {
+                        pasteClip(col.id, ctxLayerId);
+                        setContextMenu(null);
+                      }}
+                      className={`w-full px-2 py-1.5 rounded text-left flex items-center justify-between ${
+                        copiedClip
+                          ? "hover:bg-cyan-500/20 text-cyan-200"
+                          : "text-slate-600 cursor-not-allowed"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <ClipboardPaste className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {copiedClip ? `Paste "${copiedClip.name}"` : "Paste Clip"}
+                        </span>
+                      </span>
+                      <span className="text-[9px] font-mono text-slate-500 shrink-0">Ctrl+V</span>
+                    </button>
+                    {ctxClip && (
+                      <button
+                        onClick={() => {
+                          setClip(col.id, ctxLayerId, null);
+                          setContextMenu(null);
+                        }}
+                        className="w-full px-2 py-1.5 rounded hover:bg-rose-500/20 text-left text-rose-300 flex items-center gap-2"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Clear Clip
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   <Palette className="w-3 h-3 text-cyan-400" />
                   <span className="truncate">
@@ -751,6 +989,25 @@ export const DashboardGrid: React.FC = () => {
                   >
                     <Play className="w-3 h-3" />
                     Trigger Column Live
+                  </button>
+                  <button
+                    onClick={() => {
+                      updateColumn(col.id, { autoFollow: !col.autoFollow });
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-2 py-1.5 rounded text-left flex items-center justify-between ${
+                      col.autoFollow
+                        ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
+                        : "hover:bg-[#222c42] text-slate-200"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <FastForward className="w-3 h-3" />
+                      Auto-Advance Next
+                    </span>
+                    <span className="text-[9px] font-mono font-bold">
+                      {col.autoFollow ? "ON" : "OFF"}
+                    </span>
                   </button>
                   <button
                     onClick={() => {

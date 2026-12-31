@@ -24,6 +24,10 @@ pub struct DeckLinkConfig {
     pub pixel_format: String, // "uyvy422" | "yuv422p10" | "bgra"
     pub key_mode: String,     // "off" | "external" | "internal"
     pub audio_channels: u8,   // 2 | 8 | 16
+    #[serde(default)]
+    pub source_output_id: Option<String>,
+    #[serde(default)]
+    pub custom_ffmpeg_path: Option<String>,
 }
 
 impl Default for DeckLinkConfig {
@@ -34,6 +38,8 @@ impl Default for DeckLinkConfig {
             pixel_format: "uyvy422".to_string(),
             key_mode: "external".to_string(),
             audio_channels: 2,
+            source_output_id: None,
+            custom_ffmpeg_path: None,
         }
     }
 }
@@ -95,8 +101,8 @@ fn detect_decklink_runtime() -> Option<String> {
     None
 }
 
-fn check_ffmpeg_decklink_support() -> bool {
-    let output = crate::hidden_command("ffmpeg")
+fn check_bin_has_decklink(bin: &str) -> bool {
+    let output = crate::hidden_command(bin)
         .args(["-hide_banner", "-devices"])
         .output();
     match output {
@@ -109,12 +115,39 @@ fn check_ffmpeg_decklink_support() -> bool {
     }
 }
 
-fn enumerate_decklink_devices(ffmpeg_has_decklink: bool) -> Vec<DeckLinkDeviceInfo> {
+/// Resolves the best FFmpeg binary with `--enable-decklink` support:
+/// 1. User-specified custom path (if set)
+/// 2. Common DeckLink FFmpeg install locations on Windows/macOS
+/// 3. System `ffmpeg` on PATH
+fn resolve_decklink_ffmpeg(custom_path: Option<&str>) -> (String, bool) {
+    if let Some(p) = custom_path.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if Path::new(p).exists() {
+            return (p.to_string(), check_bin_has_decklink(p));
+        }
+    }
+    let extra_candidates: &[&str] = if cfg!(target_os = "windows") {
+        &[
+            r"C:\ffmpeg-decklink\ffmpeg.exe",
+            r"C:\ffmpeg-decklink\bin\ffmpeg.exe",
+            r"C:\Program Files\ffmpeg-decklink\ffmpeg.exe",
+        ]
+    } else {
+        &["/opt/homebrew/bin/ffmpeg-decklink", "/usr/local/bin/ffmpeg-decklink"]
+    };
+    for cand in extra_candidates {
+        if Path::new(cand).exists() && check_bin_has_decklink(cand) {
+            return ((*cand).to_string(), true);
+        }
+    }
+    ("ffmpeg".to_string(), check_bin_has_decklink("ffmpeg"))
+}
+
+fn enumerate_decklink_devices(ffmpeg_bin: &str, ffmpeg_has_decklink: bool) -> Vec<DeckLinkDeviceInfo> {
     let mut devices = Vec::new();
 
     // 1. Try FFmpeg DeckLink device enumeration (returns exact DeckLink API names on Win/Mac/Linux)
     if ffmpeg_has_decklink {
-        if let Ok(out) = crate::hidden_command("ffmpeg")
+        if let Ok(out) = crate::hidden_command(ffmpeg_bin)
             .args(["-hide_banner", "-f", "decklink", "-list_devices", "1", "-i", "dummy"])
             .output()
         {
@@ -193,10 +226,11 @@ fn parse_format_dims(format: &str) -> (&'static str, &'static str) {
 #[tauri::command]
 pub fn get_decklink_status(state: State<'_, DeckLinkState>) -> DeckLinkStatus {
     let runtime_path = detect_decklink_runtime();
-    let ffmpeg_decklink_compiled = check_ffmpeg_decklink_support();
-    let devices = enumerate_decklink_devices(ffmpeg_decklink_compiled);
-    let active = state.active.lock().map(|a| *a).unwrap_or(false);
     let active_config = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    let (ffmpeg_bin, ffmpeg_decklink_compiled) =
+        resolve_decklink_ffmpeg(active_config.custom_ffmpeg_path.as_deref());
+    let devices = enumerate_decklink_devices(&ffmpeg_bin, ffmpeg_decklink_compiled);
+    let active = state.active.lock().map(|a| *a).unwrap_or(false);
     let status_message = state
         .status_message
         .lock()
@@ -242,7 +276,8 @@ pub fn start_decklink_output(
     }
 
     let runtime_detected = detect_decklink_runtime().is_some();
-    let ffmpeg_dl = check_ffmpeg_decklink_support();
+    let (ffmpeg_bin, ffmpeg_dl) =
+        resolve_decklink_ffmpeg(config.custom_ffmpeg_path.as_deref());
 
     if !runtime_detected {
         if let Ok(mut msg) = state.status_message.lock() {
@@ -256,10 +291,10 @@ pub fn start_decklink_output(
 
     if !ffmpeg_dl {
         if let Ok(mut msg) = state.status_message.lock() {
-            *msg = "Desktop Video detected, but FFmpeg on PATH was built without --enable-decklink".to_string();
+            *msg = "Desktop Video detected — set a DeckLink-enabled FFmpeg path (standard FFmpeg omits --enable-decklink)".to_string();
         }
         return Err(
-            "Blackmagic Desktop Video is installed, but the FFmpeg binary on PATH was not compiled with DeckLink support (--enable-decklink)."
+            "Blackmagic Desktop Video is installed, but standard FFmpeg cannot legally ship with --enable-decklink. Set the 'Custom DeckLink FFmpeg Path' below to a DeckLink-enabled ffmpeg.exe (e.g. built via media-autobuild_suite)."
                 .to_string(),
         );
     }
@@ -290,7 +325,7 @@ pub fn start_decklink_output(
 
     args.push(config.device_name.clone());
 
-    let child = crate::hidden_command("ffmpeg")
+    let child = crate::hidden_command(&ffmpeg_bin)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

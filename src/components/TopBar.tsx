@@ -30,12 +30,56 @@ export const TopBar: React.FC = () => {
 
   const isPlaying = useShowStore((s) => s.isPlaying);
   const cueElapsedSec = useShowStore((s) => s.cueElapsedSec);
+  const activeVideoTime = useShowStore((s) => s.activeVideoTime);
+  const timecodeMode = useShowStore((s) => s.timecodeMode);
+  const timecodeFps = useShowStore((s) => s.timecodeFps);
+  const freerunRunning = useShowStore((s) => s.freerunRunning);
+  const freerunStartMs = useShowStore((s) => s.freerunStartMs);
+  const setTimecodeMode = useShowStore((s) => s.setTimecodeMode);
+  const setTimecodeFps = useShowStore((s) => s.setTimecodeFps);
+  const toggleFreerun = useShowStore((s) => s.toggleFreerun);
+  const resetFreerun = useShowStore((s) => s.resetFreerun);
   const masterOpacity = useShowStore((s) => s.masterOpacity);
   const masterMuted = useShowStore((s) => s.masterMuted);
   const blackout = useShowStore((s) => s.blackout);
   const freeze = useShowStore((s) => s.freeze);
   const outputActiveCount = useShowStore((s) => s.outputActiveCount);
   const oscRunning = useShowStore((s) => s.oscStatus.running);
+
+  const [tcMenuOpen, setTcMenuOpen] = React.useState(false);
+  const [clockNowMs, setClockNowMs] = React.useState(() => Date.now());
+
+  React.useEffect(() => {
+    if (timecodeMode !== "tod" && !(timecodeMode === "freerun" && freerunRunning)) return;
+    const id = window.setInterval(() => setClockNowMs(Date.now()), 80);
+    return () => window.clearInterval(id);
+  }, [timecodeMode, freerunRunning]);
+
+  const formattedTc = (() => {
+    if (timecodeMode === "tod") {
+      const d = new Date(clockNowMs);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const frames = Math.floor((d.getMilliseconds() / 1000) * timecodeFps);
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}:${pad(frames)}`;
+    }
+    if (timecodeMode === "freerun") {
+      const sec = freerunRunning ? Math.max(0, (clockNowMs - freerunStartMs) / 1000) : 0;
+      return formatTimecode(sec, timecodeFps);
+    }
+    if (timecodeMode === "clip") {
+      return formatTimecode(activeVideoTime, timecodeFps);
+    }
+    return formatTimecode(cueElapsedSec, timecodeFps);
+  })();
+
+  const tcModeLabel =
+    timecodeMode === "tod"
+      ? "TOD"
+      : timecodeMode === "clip"
+      ? "CLIP TC"
+      : timecodeMode === "freerun"
+      ? "FREE RUN"
+      : "CUE TC";
 
   const togglePlay = useShowStore((s) => s.togglePlay);
   const stopPlayback = useShowStore((s) => s.stopPlayback);
@@ -232,14 +276,102 @@ export const TopBar: React.FC = () => {
           </button>
         </div>
 
-        {/* Timecode Display */}
-        <div className="hidden lg:flex flex-col items-end bg-[#080a0f] border border-[#232a3b] rounded px-2.5 py-0.5 font-mono">
-          <span className="text-[9px] text-slate-500 leading-none uppercase tracking-wider">
-            SMPTE TC
-          </span>
-          <span className="text-sm font-bold text-cyan-300 tracking-wider leading-tight">
-            {formatTimecode(cueElapsedSec, 30)}
-          </span>
+        {/* Timecode Display + Options Popover (Cue / Clip / Time of Day / Free Run + FPS) */}
+        <div className="relative hidden lg:block">
+          <button
+            onClick={() => setTcMenuOpen((v) => !v)}
+            className="flex flex-col items-end bg-[#080a0f] hover:bg-[#0e131e] border border-[#232a3b] hover:border-cyan-500/50 rounded px-2.5 py-0.5 font-mono transition"
+            title="Click to configure Timecode Mode (Cue / Clip / Time of Day / Free Run) & Frame Rate"
+          >
+            <span className="text-[9px] text-slate-400 leading-none uppercase tracking-wider">
+              {tcModeLabel} • {timecodeFps}fps
+            </span>
+            <span className="text-sm font-bold text-cyan-300 tracking-wider leading-tight">
+              {formattedTc}
+            </span>
+          </button>
+
+          {tcMenuOpen && (
+            <div className="fixed right-24 top-14 z-50 w-60 bg-[#131825] border border-[#2d3852] rounded-lg shadow-2xl p-3 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                  Timecode Options
+                </span>
+                <button
+                  onClick={() => setTcMenuOpen(false)}
+                  className="text-[10px] text-slate-400 hover:text-white"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[10px] text-slate-400">Source Mode</div>
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      ["cue", "Cue Elapsed"],
+                      ["clip", "Clip Time"],
+                      ["tod", "Time of Day"],
+                      ["freerun", "Free Run"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setTimecodeMode(id)}
+                      className={`py-1 px-2 rounded text-[10px] font-semibold border transition ${
+                        timecodeMode === id
+                          ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                          : "bg-[#0c1018] border-[#253048] text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {timecodeMode === "freerun" && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={toggleFreerun}
+                    className={`flex-1 py-1 rounded text-[10px] font-bold border transition ${
+                      freerunRunning
+                        ? "bg-amber-500/20 border-amber-400 text-amber-200"
+                        : "bg-emerald-500/20 border-emerald-400 text-emerald-200"
+                    }`}
+                  >
+                    {freerunRunning ? "Pause Free Run" : "Start Free Run"}
+                  </button>
+                  <button
+                    onClick={resetFreerun}
+                    className="px-2 py-1 rounded bg-[#182032] hover:bg-[#222d44] text-[10px] text-slate-200"
+                  >
+                    Reset
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="text-[10px] text-slate-400">Frame Rate (FPS)</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {[24, 25, 29.97, 30, 60].map((fpsVal) => (
+                    <button
+                      key={fpsVal}
+                      onClick={() => setTimecodeFps(fpsVal)}
+                      className={`py-1 rounded font-mono text-[10px] border transition ${
+                        timecodeFps === fpsVal
+                          ? "bg-cyan-500/20 border-cyan-400 text-cyan-200 font-bold"
+                          : "bg-[#0c1018] border-[#253048] text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {fpsVal}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Master Opacity */}

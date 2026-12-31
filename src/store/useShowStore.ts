@@ -229,6 +229,14 @@ interface ShowStore {
   setSelection: (sel: SelectionTarget | null) => void;
 
   // Playback
+  timecodeMode: "cue" | "clip" | "tod" | "freerun";
+  timecodeFps: number;
+  freerunRunning: boolean;
+  freerunStartMs: number;
+  setTimecodeMode: (mode: "cue" | "clip" | "tod" | "freerun") => void;
+  setTimecodeFps: (fps: number) => void;
+  toggleFreerun: () => void;
+  resetFreerun: () => void;
   triggerColumn: (columnId: string) => void;
   goNext: () => void;
   goPrev: () => void;
@@ -266,8 +274,18 @@ interface ShowStore {
     ClipItem,
     "scaleMode" | "scaleX" | "scaleY" | "offsetX" | "offsetY" | "rotation" | "crop"
   > | null;
+  copiedClip: ClipItem | null;
   setClip: (columnId: string, layerId: string, clip: ClipItem | null) => void;
   updateClip: (columnId: string, layerId: string, patch: Partial<ClipItem>) => void;
+  copyClip: (columnId: string, layerId: string) => void;
+  pasteClip: (columnId: string, layerId: string) => void;
+  moveClip: (
+    fromColId: string,
+    fromLayerId: string,
+    toColId: string,
+    toLayerId: string,
+    copyOnly?: boolean
+  ) => void;
   copyClipTransform: (columnId: string, layerId: string) => void;
   pasteClipTransform: (columnId: string, layerId: string) => void;
   applyTransformToLayer: (columnId: string, layerId: string) => void;
@@ -362,7 +380,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
 
   copiedTransform: null,
-  isPlaying: true,
+  copiedClip: null,
+  isPlaying: false,
+  timecodeMode: "cue",
+  timecodeFps: 30,
+  freerunRunning: false,
+  freerunStartMs: Date.now(),
   cueStartTimeMs: Date.now(),
   cueElapsedSec: 0,
   activeVideoTime: 0,
@@ -549,6 +572,15 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
   setSelection: (selection) => set({ selection }),
   setStagePreviewMode: (stagePreviewMode) => set({ stagePreviewMode }),
+
+  setTimecodeMode: (timecodeMode) => set({ timecodeMode }),
+  setTimecodeFps: (timecodeFps) => set({ timecodeFps }),
+  toggleFreerun: () =>
+    set((s) => ({
+      freerunRunning: !s.freerunRunning,
+      freerunStartMs: !s.freerunRunning ? Date.now() : s.freerunStartMs,
+    })),
+  resetFreerun: () => set({ freerunStartMs: Date.now() }),
 
   triggerColumn: (columnId) => {
     const state = get();
@@ -840,6 +872,49 @@ export const useShowStore = create<ShowStore>((set, get) => ({
           },
         };
       }),
+    }));
+    get().syncOutputsNow();
+  },
+
+  copyClip: (columnId, layerId) => {
+    const clip = get().columns.find((c) => c.id === columnId)?.clips[layerId];
+    if (!clip) return;
+    set({ copiedClip: structuredClone(clip) });
+  },
+
+  pasteClip: (columnId, layerId) => {
+    const clip = get().copiedClip;
+    if (!clip) return;
+    const cloned: ClipItem = {
+      ...structuredClone(clip),
+      id: uid("clip"),
+    };
+    get().setClip(columnId, layerId, cloned);
+    set({ selection: { type: "clip", columnId, layerId } });
+  },
+
+  moveClip: (fromColId, fromLayerId, toColId, toLayerId, copyOnly = false) => {
+    if (fromColId === toColId && fromLayerId === toLayerId) return;
+    const srcClip = get().columns.find((c) => c.id === fromColId)?.clips[fromLayerId];
+    if (!srcClip) return;
+    const cloned: ClipItem = {
+      ...structuredClone(srcClip),
+      id: copyOnly ? uid("clip") : srcClip.id,
+    };
+    set((s) => ({
+      columns: s.columns.map((c) => {
+        let nextClips = c.clips;
+        if (!copyOnly && c.id === fromColId) {
+          const copy = { ...nextClips };
+          delete copy[fromLayerId];
+          nextClips = copy;
+        }
+        if (c.id === toColId) {
+          nextClips = { ...nextClips, [toLayerId]: cloned };
+        }
+        return nextClips === c.clips ? c : { ...c, clips: nextClips };
+      }),
+      selection: { type: "clip", columnId: toColId, layerId: toLayerId },
     }));
     get().syncOutputsNow();
   },
@@ -1421,10 +1496,14 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
 
   sendTestArtNetPacket: async (targetIp) => {
-    const { artNetUniverseInput, masterOpacity, blackout } = get();
+    const { artNetUniverseInput, masterOpacity, blackout, freeze, layers } = get();
     const channels = new Array(16).fill(0);
     channels[0] = Math.round(masterOpacity * 255);
     channels[1] = blackout ? 255 : 0;
+    channels[4] = Math.round((layers[0]?.opacity ?? 1) * 255);
+    channels[5] = Math.round((layers[1]?.opacity ?? 1) * 255);
+    channels[6] = Math.round((layers[2]?.opacity ?? 1) * 255);
+    channels[7] = freeze ? 255 : 0;
     await sendArtNetDmx(targetIp || "127.0.0.1", artNetUniverseInput, channels);
   },
 

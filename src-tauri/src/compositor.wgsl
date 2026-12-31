@@ -33,6 +33,10 @@ struct LayerUniforms {
     solid_color: vec4<f32>,
     // crop: (left, right, top, bottom) 0..0.49
     crop: vec4<f32>,
+    // proc_amp: (hue_rad, gamma, gain, lift)
+    proc_amp: vec4<f32>,
+    // rgb_gain: (redGain, greenGain, blueGain, pad)
+    rgb_gain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LayerUniforms;
@@ -168,9 +172,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = eval_generator(gen, sliced_uv, u.params0.w);
     }
 
-    // Color grading
-    var rgb = color.rgb + vec3<f32>(u.grade.x);
+    // Broadcast Video Proc Amp: Gain/Lift -> RGB Gain -> Brightness/Contrast -> Gamma -> Hue -> Saturation
+    var rgb = color.rgb * u.proc_amp.z + vec3<f32>(u.proc_amp.w);
+    rgb = rgb * u.rgb_gain.rgb;
+    rgb = rgb + vec3<f32>(u.grade.x);
     rgb = (rgb - vec3<f32>(0.5)) * u.grade.y + vec3<f32>(0.5);
+    let gamma_val = max(u.proc_amp.y, 0.05);
+    rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / gamma_val));
+    let hue = u.proc_amp.x;
+    if (abs(hue) > 0.0001) {
+        let k = vec3<f32>(0.57735027);
+        let cos_h = cos(hue);
+        let sin_h = sin(hue);
+        rgb = rgb * cos_h + cross(k, rgb) * sin_h + k * dot(k, rgb) * (1.0 - cos_h);
+    }
     let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     rgb = mix(vec3<f32>(luma), rgb, u.grade.z);
 

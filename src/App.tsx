@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { Upload } from "lucide-react";
 import { TopBar } from "./components/TopBar";
 import { StageMonitor } from "./components/StageMonitor";
 import { DashboardGrid } from "./components/DashboardGrid";
@@ -66,7 +65,6 @@ export const App: React.FC = () => {
   const isOutputMode = winGlobals.__FPB_OUTPUT_MODE__ === true || params.get("mode") === "output";
   const outputId = winGlobals.__FPB_OUTPUT_ID__ || params.get("outputId") || "main-stage";
 
-  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [startupSnapshot] = useState<AutoSaveSnapshot | null>(() =>
     isOutputMode ? null : readAutoSaveSnapshot()
   );
@@ -140,6 +138,29 @@ export const App: React.FC = () => {
       }
 
       const store = useShowStore.getState();
+      if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+        if (
+          store.selection?.type === "clip" &&
+          store.selection.columnId &&
+          store.selection.layerId
+        ) {
+          e.preventDefault();
+          store.copyClip(store.selection.columnId, store.selection.layerId);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) {
+        if (
+          store.selection?.type === "clip" &&
+          store.selection.columnId &&
+          store.selection.layerId &&
+          store.copiedClip
+        ) {
+          e.preventDefault();
+          store.pasteClip(store.selection.columnId, store.selection.layerId);
+        }
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         store.goNext();
@@ -221,12 +242,7 @@ export const App: React.FC = () => {
         getCurrentWebview()
           .onDragDropEvent((event) => {
             const payload = event.payload;
-            if (payload.type === "enter" || payload.type === "over") {
-              setIsDraggingFiles(true);
-            } else if (payload.type === "leave") {
-              setIsDraggingFiles(false);
-            } else if (payload.type === "drop") {
-              setIsDraggingFiles(false);
+            if (payload.type === "drop") {
               const mediaItems: {
                 name: string;
                 src: string;
@@ -277,7 +293,6 @@ export const App: React.FC = () => {
   // Browser preview HTML5 drag-and-drop fallback
   const handleBrowserDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    setIsDraggingFiles(false);
     if (isTauriRuntime()) return; // Handled natively by onDragDropEvent with real file paths
     const fileList = Array.from(e.dataTransfer.files || []);
     const mediaItems = fileList
@@ -298,11 +313,7 @@ export const App: React.FC = () => {
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
-          if (!isTauriRuntime()) setIsDraggingFiles(true);
         }
-      }}
-      onDragLeave={(e) => {
-        if (!isTauriRuntime() && e.currentTarget === e.target) setIsDraggingFiles(false);
       }}
       onDrop={handleBrowserDrop}
       className="relative h-screen w-screen flex flex-col bg-[#0d0f14] text-[#e6e9f0] overflow-hidden"
@@ -345,21 +356,6 @@ export const App: React.FC = () => {
           <InspectorPanel />
         </div>
       </div>
-
-      {/* Drag-and-Drop Overlay */}
-      {isDraggingFiles && (
-        <div className="pointer-events-none absolute inset-0 z-50 bg-cyan-950/50 backdrop-blur-[2px] border-4 border-dashed border-cyan-400 flex items-center justify-center">
-          <div className="bg-[#0d121d]/95 border border-cyan-400/70 rounded-xl px-8 py-6 shadow-2xl flex flex-col items-center gap-2 text-center">
-            <Upload className="w-10 h-10 text-cyan-300 animate-bounce" />
-            <div className="text-base font-bold text-white">
-              Drop Video or Image Files to Import
-            </div>
-            <div className="text-xs text-cyan-200/80">
-              Drop directly onto any Dashboard cell, or drop anywhere to create new cue columns
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Startup Session Launcher (Resume Last Show / Start New Project / Open File) */}
       {showStartupModal && (

@@ -659,6 +659,52 @@ export const OutputManagerView: React.FC = () => {
           </label>
         </div>
 
+        {/* DeckLink Canvas Mapping + Custom DeckLink-Enabled FFmpeg Path */}
+        <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              DeckLink Canvas Mapping (Source Slice)
+            </span>
+            <select
+              value={deckLinkConfig.sourceOutputId ?? ""}
+              onChange={(e) => {
+                const outId = e.target.value || null;
+                const matched = outputs.find((o) => o.id === outId);
+                updateDeckLinkConfig({
+                  sourceOutputId: outId,
+                  slice: matched ? { ...matched.slice } : { x: 0, y: 0, w: 1, h: 1 },
+                });
+              }}
+              className="w-full bg-[#0b0e14] border border-cyan-500/40 rounded px-2 py-1.5 text-xs text-cyan-200 outline-none"
+            >
+              <option value="">
+                Full Master Canvas ({canvasWidth}×{canvasHeight}px)
+              </option>
+              {outputs.map((out) => (
+                <option key={out.id} value={out.id}>
+                  Map to {out.name} ({Math.round(out.slice.x * canvasWidth)},
+                  {Math.round(out.slice.y * canvasHeight)} •{" "}
+                  {Math.round(out.slice.w * canvasWidth)}×
+                  {Math.round(out.slice.h * canvasHeight)}px)
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              Custom DeckLink FFmpeg Path (Optional, --enable-decklink)
+            </span>
+            <input
+              type="text"
+              placeholder="e.g. C:\ffmpeg-decklink\ffmpeg.exe (leave blank for PATH)"
+              value={deckLinkConfig.customFfmpegPath ?? ""}
+              onChange={(e) => updateDeckLinkConfig({ customFfmpegPath: e.target.value })}
+              className="w-full bg-[#0b0e14] border border-[#28324a] focus:border-cyan-400 rounded px-2 py-1.5 text-xs font-mono text-slate-200 outline-none"
+            />
+          </label>
+        </div>
+
         <div className="mt-2.5 flex items-center justify-between text-[11px] font-mono bg-[#0b0e14] border border-[#202738] rounded px-3 py-1.5">
           <span className={deckLinkError ? "text-rose-400" : "text-slate-300"}>
             {deckLinkError || deckLinkStatus?.statusMessage || "Querying DeckLink hardware..."}

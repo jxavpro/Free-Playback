@@ -72,6 +72,24 @@ export const StageMonitor: React.FC = () => {
   const nleDragRef = useRef<NleClipDrag>(null);
   const [activeNleDrag, setActiveNleDrag] = useState<string | null>(null);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
+  const [compactTimeline, setCompactTimelineRaw] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("fpb.timeline.compact") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompactTimeline = () => {
+    setCompactTimelineRaw((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("fpb.timeline.compact", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const canvasWidth = useShowStore((s) => s.canvasWidth);
@@ -230,6 +248,7 @@ export const StageMonitor: React.FC = () => {
     let clockSec = 0;
     let lastSeekSeq = 0;
     let clockPublishAccumulator = 0;
+    let lastAutoAdvancedKey = "";
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -282,6 +301,7 @@ export const StageMonitor: React.FC = () => {
         let vTime = elapsed;
         let vDur = 60;
         let masterVid: HTMLVideoElement | null = null;
+        let primaryVideoClip: ClipItem | null = null;
         if (currCol) {
           for (const layer of state.layers) {
             const clip = currCol.clips[layer.id];
@@ -291,6 +311,7 @@ export const StageMonitor: React.FC = () => {
                 vTime = vid.currentTime;
                 vDur = vid.duration;
                 masterVid = vid;
+                primaryVideoClip = clip;
                 break;
               }
             } else if (clip && clip.duration > 0) {
@@ -301,6 +322,38 @@ export const StageMonitor: React.FC = () => {
         }
         if (!state.isScrubbing) {
           state.setActiveVideoTiming(vTime, vDur);
+        }
+
+        // Auto-Advance to Next Column when armed (column autoFollow or primary clip autoFollow)
+        if (currCol && state.isPlaying && !state.isScrubbing) {
+          const wantAuto =
+            currCol.autoFollow || primaryVideoClip?.loopMode === "autoFollow";
+          if (wantAuto) {
+            const curIdx = state.columns.findIndex((c) => c.id === currCol.id);
+            const hasNext = curIdx >= 0 && curIdx < state.columns.length - 1;
+            const advKey = `${currCol.id}@${state.cueStartTimeMs}`;
+            if (hasNext && lastAutoAdvancedKey !== advKey) {
+              let shouldAdvance = false;
+              if (masterVid && primaryVideoClip) {
+                const effOut =
+                  primaryVideoClip.outPoint > 0
+                    ? Math.min(vDur, primaryVideoClip.outPoint)
+                    : vDur;
+                if (effOut > 0.25 && (masterVid.ended || vTime >= effOut - 0.15)) {
+                  shouldAdvance = true;
+                }
+              } else if (currCol.autoFollow) {
+                const targetDur = Math.max(0.5, vDur) + Math.max(0, currCol.autoFollowDelay || 0);
+                if (elapsed >= targetDur) {
+                  shouldAdvance = true;
+                }
+              }
+              if (shouldAdvance) {
+                lastAutoAdvancedKey = advKey;
+                state.goNext();
+              }
+            }
+          }
         }
 
         // Feed monotonic console audio/video clock to native Rust wgpu projector at 10Hz (zero JSON overhead)
@@ -978,13 +1031,29 @@ export const StageMonitor: React.FC = () => {
         };
 
         return (
-          <div className="px-3 py-2 bg-[#0e121b] border-t border-[#1e2536] flex flex-col gap-1.5 select-none">
+          <div
+            className={`px-3 ${
+              compactTimeline ? "py-1.5 gap-1" : "py-2 gap-1.5"
+            } bg-[#0e121b] border-t border-[#1e2536] flex flex-col select-none`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              {/* Left: Active clip name + Elapsed / Duration */}
+              {/* Left: Active clip name + Elapsed / Duration + Compact/NLE Toggle */}
               <div className="flex items-center gap-2 min-w-0">
-                <span className="px-1.5 py-0.5 rounded bg-[#182032] text-cyan-300 font-mono text-[10px] font-bold uppercase">
-                  TIMELINE
-                </span>
+                <button
+                  onClick={toggleCompactTimeline}
+                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold uppercase border transition ${
+                    compactTimeline
+                      ? "bg-amber-500/20 border-amber-500/50 text-amber-300"
+                      : "bg-[#182032] border-cyan-500/30 text-cyan-300 hover:bg-[#1f2940]"
+                  }`}
+                  title={
+                    compactTimeline
+                      ? "Compact Timeline active — click to expand NLE multi-layer tracks"
+                      : "NLE Timeline active — click to switch to Compact Timeline view"
+                  }
+                >
+                  {compactTimeline ? "COMPACT" : "NLE"}
+                </button>
                 <span className="text-slate-200 font-medium truncate max-w-[200px]">
                   {primaryEntry ? primaryEntry.clip.name : "No Active Media"}
                 </span>
@@ -1199,7 +1268,7 @@ export const StageMonitor: React.FC = () => {
             </div>
 
             {/* NLE Multi-Layer Timeline (Time Ruler + Draggable Clip Timing & Trim Handles per Layer) */}
-            {layers.length > 0 && (() => {
+            {!compactTimeline && layers.length > 0 && (() => {
               const nleTotalDur = Math.max(dur, 10) / timelineZoom;
               const tickCount = 6;
               return (

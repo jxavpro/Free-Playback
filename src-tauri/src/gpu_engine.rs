@@ -32,6 +32,8 @@ struct LayerUniforms {
     params1: [f32; 4],    // output_mode, generator_type, show_grid, pad
     solid_color: [f32; 4],
     crop: [f32; 4],       // left, right, top, bottom
+    proc_amp: [f32; 4],   // hue_rad, gamma, gain, lift
+    rgb_gain: [f32; 4],   // redGain, greenGain, blueGain, pad
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -950,6 +952,18 @@ fn render_all_native_outputs(
                         clip["crop"]["top"].as_f64().unwrap_or(0.0) as f32,
                         clip["crop"]["bottom"].as_f64().unwrap_or(0.0) as f32,
                     ],
+                    proc_amp: [
+                        (clip["colorGrade"]["hue"].as_f64().unwrap_or(0.0) as f32).to_radians(),
+                        clip["colorGrade"]["gamma"].as_f64().unwrap_or(1.0) as f32,
+                        clip["colorGrade"]["gain"].as_f64().unwrap_or(1.0) as f32,
+                        clip["colorGrade"]["lift"].as_f64().unwrap_or(0.0) as f32,
+                    ],
+                    rgb_gain: [
+                        clip["colorGrade"]["redGain"].as_f64().unwrap_or(1.0) as f32,
+                        clip["colorGrade"]["greenGain"].as_f64().unwrap_or(1.0) as f32,
+                        clip["colorGrade"]["blueGain"].as_f64().unwrap_or(1.0) as f32,
+                        0.0,
+                    ],
                 };
 
                 core.queue
@@ -1092,6 +1106,8 @@ fn render_all_native_outputs(
             ],
             solid_color: [0.0, 0.0, 0.0, 1.0],
             crop: [0.0, 0.0, 0.0, 0.0],
+            proc_amp: [0.0, 1.0, 1.0, 0.0],
+            rgb_gain: [1.0, 1.0, 1.0, 0.0],
         };
 
         core.queue

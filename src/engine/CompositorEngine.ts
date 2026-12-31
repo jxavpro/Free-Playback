@@ -113,6 +113,8 @@ uniform int uGeneratorType;     // 0 = texture, 1 = solid, 2 = gradient, 3 = pul
 uniform float uTime;
 uniform vec3 uSolidColor;
 uniform vec4 uCrop;               // (left, right, top, bottom) 0..0.49
+uniform vec4 uProcAmp;            // (hueRad, gamma, gain, lift)
+uniform vec3 uRgbGain;            // (redGain, greenGain, blueGain)
 
 vec4 evalGpuGenerator(int gen, vec2 uv, float t) {
   if (gen == 1) {
@@ -219,9 +221,19 @@ void main() {
     ? evalGpuGenerator(uGeneratorType, slicedUv, uTime)
     : texture(uTex, slicedUv);
 
-  // Brightness & Contrast
-  vec3 rgb = color.rgb + vec3(uBrightness);
+  // Full Broadcast Video Proc Amp (Black Lift -> White Gain -> RGB Gain -> Brightness/Contrast -> Gamma -> Hue -> Saturation)
+  vec3 rgb = (color.rgb + vec3(uProcAmp.w)) * uProcAmp.z * uRgbGain;
+  rgb = rgb + vec3(uBrightness);
   rgb = (rgb - 0.5) * uContrast + 0.5;
+  rgb = pow(max(rgb, vec3(0.0)), vec3(1.0 / max(uProcAmp.y, 0.1)));
+
+  // Hue rotation (Rodrigues rotation around luma axis)
+  if (abs(uProcAmp.x) > 0.001) {
+    float cosA = cos(uProcAmp.x);
+    float sinA = sin(uProcAmp.x);
+    vec3 k = vec3(0.57735);
+    rgb = rgb * cosA + cross(k, rgb) * sinA + k * dot(k, rgb) * (1.0 - cosA);
+  }
 
   // Saturation
   float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -499,6 +511,8 @@ export class CompositorEngine {
         "uTime",
         "uSolidColor",
         "uCrop",
+        "uProcAmp",
+        "uRgbGain",
       ];
       for (const n of names) {
         this.uniforms[n] = gl.getUniformLocation(program, n);
@@ -756,6 +770,20 @@ export class CompositorEngine {
         cr?.top ?? 0,
         cr?.bottom ?? 0
       );
+      const cg = layer.colorGrade;
+      gl.uniform4f(
+        this.uniforms.uProcAmp,
+        ((cg.hue ?? 0) * Math.PI) / 180,
+        cg.gamma ?? 1,
+        cg.gain ?? 1,
+        cg.lift ?? 0
+      );
+      gl.uniform3f(
+        this.uniforms.uRgbGain,
+        cg.redGain ?? 1,
+        cg.greenGain ?? 1,
+        cg.blueGain ?? 1
+      );
 
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
@@ -791,6 +819,8 @@ export class CompositorEngine {
       gl.uniform1f(this.uniforms.uTime, timeSec);
       gl.uniform3f(this.uniforms.uSolidColor, 0, 0, 0);
       gl.uniform4f(this.uniforms.uCrop, 0, 0, 0, 0);
+      gl.uniform4f(this.uniforms.uProcAmp, 0, 1, 1, 0);
+      gl.uniform3f(this.uniforms.uRgbGain, 1, 1, 1);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     }
 
