@@ -80,6 +80,8 @@ export interface Layer {
   cornerPin: CornerPin;
   locked: boolean;
   color: string;
+  /** Optional OutputConfig.id — automatically routes all clips on this layer into that output's canvas slice */
+  targetOutputId?: string | null;
 }
 
 export interface CueColumn {

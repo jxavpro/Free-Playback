@@ -375,6 +375,10 @@ export const StageMonitor: React.FC = () => {
             if (!src) continue;
           }
 
+          const routedOut = layer.targetOutputId
+            ? state.outputs.find((o) => o.id === layer.targetOutputId)
+            : undefined;
+
           renderLayers.push({
             id: `${col.id}-${layer.id}-${clip.id}`,
             source: src,
@@ -384,6 +388,7 @@ export const StageMonitor: React.FC = () => {
             opacity: layer.opacity * opacityMult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
+            targetRegion: routedOut?.slice,
             scaleMode: clip.scaleMode ?? "fit",
             scaleX: clip.scaleX,
             scaleY: clip.scaleY,
@@ -764,14 +769,20 @@ export const StageMonitor: React.FC = () => {
                   selection?.type === "clip" &&
                   selection.columnId === activeColumn.id &&
                   selection.layerId === layer.id;
-                const boxW = Math.max(8, Math.min(200, clip.scaleX * 100));
-                const boxH = Math.max(8, Math.min(200, clip.scaleY * 100));
-                const leftPct = (0.5 + clip.offsetX) * 100 - boxW / 2;
-                const topPct = (0.5 + clip.offsetY) * 100 - boxH / 2;
-                const pxX = Math.round(clip.offsetX * safeCw);
-                const pxY = Math.round(clip.offsetY * safeCh);
-                const pxW = Math.round(clip.scaleX * safeCw);
-                const pxH = Math.round(clip.scaleY * safeCh);
+                const routedOut = layer.targetOutputId
+                  ? outputs.find((o) => o.id === layer.targetOutputId)
+                  : undefined;
+                const reg = routedOut?.slice ?? { x: 0, y: 0, w: 1, h: 1 };
+                const boxW = Math.max(4, Math.min(200, clip.scaleX * reg.w * 100));
+                const boxH = Math.max(4, Math.min(200, clip.scaleY * reg.h * 100));
+                const centerX = reg.x + reg.w * 0.5 + clip.offsetX * reg.w;
+                const centerY = reg.y + reg.h * 0.5 + clip.offsetY * reg.h;
+                const leftPct = centerX * 100 - boxW / 2;
+                const topPct = centerY * 100 - boxH / 2;
+                const pxX = Math.round(clip.offsetX * reg.w * safeCw);
+                const pxY = Math.round(clip.offsetY * reg.h * safeCh);
+                const pxW = Math.round(clip.scaleX * reg.w * safeCw);
+                const pxH = Math.round(clip.scaleY * reg.h * safeCh);
 
                 return (
                   <div

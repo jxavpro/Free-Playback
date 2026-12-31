@@ -890,9 +890,26 @@ fn render_all_native_outputs(
                     (mc_w, mc_h)
                 };
 
+                // Layer-to-Output Routing slice (defaults to full master canvas [0, 0, 1, 1])
+                let target_out_id = layer["targetOutputId"].as_str().unwrap_or("");
+                let routed_out = if !target_out_id.is_empty() {
+                    show["outputs"].as_array().and_then(|arr| {
+                        arr.iter().find(|o| o["id"].as_str() == Some(target_out_id))
+                    })
+                } else {
+                    None
+                };
+                let rx = routed_out.and_then(|o| o["slice"]["x"].as_f64()).unwrap_or(0.0) as f32;
+                let ry = routed_out.and_then(|o| o["slice"]["y"].as_f64()).unwrap_or(0.0) as f32;
+                let rw = routed_out.and_then(|o| o["slice"]["w"].as_f64()).unwrap_or(1.0) as f32;
+                let rh = routed_out.and_then(|o| o["slice"]["h"].as_f64()).unwrap_or(1.0) as f32;
+
+                let region_px_w = ((mc_w as f32 * rw).round() as u32).max(1);
+                let region_px_h = ((mc_h as f32 * rh).round() as u32).max(1);
+
                 let scale_mode = clip["scaleMode"].as_str().unwrap_or("fit");
                 let (asp_x, asp_y) = if gen_type == 0.0 {
-                    compute_aspect_scale(scale_mode, src_w, src_h, mc_w, mc_h)
+                    compute_aspect_scale(scale_mode, src_w, src_h, region_px_w, region_px_h)
                 } else {
                     (1.0, 1.0)
                 };
@@ -901,15 +918,20 @@ fn render_all_native_outputs(
                 let layer_op = layer["opacity"].as_f64().unwrap_or(1.0) as f32;
                 let blend_mode = layer["blendMode"].as_str().unwrap_or("normal");
 
+                let clip_sx = clip["scaleX"].as_f64().unwrap_or(1.0) as f32;
+                let clip_sy = clip["scaleY"].as_f64().unwrap_or(1.0) as f32;
+                let clip_ox = clip["offsetX"].as_f64().unwrap_or(0.0) as f32;
+                let clip_oy = clip["offsetY"].as_f64().unwrap_or(0.0) as f32;
+
                 let uniforms = LayerUniforms {
                     h_col0: h0,
                     h_col1: h1,
                     h_col2: h2,
                     transform: [
-                        (clip["scaleX"].as_f64().unwrap_or(1.0) as f32) * asp_x,
-                        (clip["scaleY"].as_f64().unwrap_or(1.0) as f32) * asp_y,
-                        clip["offsetX"].as_f64().unwrap_or(0.0) as f32,
-                        clip["offsetY"].as_f64().unwrap_or(0.0) as f32,
+                        clip_sx * asp_x * rw,
+                        clip_sy * asp_y * rh,
+                        (rx + rw * 0.5 - 0.5) + clip_ox * rw,
+                        (ry + rh * 0.5 - 0.5) + clip_oy * rh,
                     ],
                     grade: [
                         clip["colorGrade"]["brightness"].as_f64().unwrap_or(0.0) as f32,

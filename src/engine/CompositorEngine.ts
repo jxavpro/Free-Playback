@@ -34,6 +34,7 @@ export interface RenderLayerInput {
   opacity: number;
   blendMode: BlendMode;
   cornerPin: CornerPin;
+  targetRegion?: CanvasSlice;
   scaleMode?: ClipScaleMode;
   scaleX: number;
   scaleY: number;
@@ -680,25 +681,30 @@ export class CompositorEngine {
         srcH = meta.lastHeight;
       }
 
-      // Preserve natural aspect ratio ("fit" = keep scale, "fill" = cover, "stretch" = raw)
+      // Layer-to-Output Routing region (defaults to full master canvas [0,0,1,1])
+      const region = layer.targetRegion ?? { x: 0, y: 0, w: 1, h: 1 };
+      const regionPxW = Math.max(1, w * region.w);
+      const regionPxH = Math.max(1, h * region.h);
+
+      // Preserve natural aspect ratio relative to the layer's target region ("fit" = keep scale, "fill" = cover, "stretch" = raw)
       let aspectScaleX = 1;
       let aspectScaleY = 1;
       const mode = layer.scaleMode ?? "fit";
-      if (genInt === 0 && mode !== "stretch" && srcW > 0 && srcH > 0 && w > 0 && h > 0) {
+      if (genInt === 0 && mode !== "stretch" && srcW > 0 && srcH > 0) {
         const srcAspect = srcW / srcH;
-        const canvasAspect = w / h;
-        if (Math.abs(srcAspect - canvasAspect) > 0.001) {
+        const targetAspect = regionPxW / regionPxH;
+        if (Math.abs(srcAspect - targetAspect) > 0.001) {
           if (mode === "fit") {
-            if (srcAspect > canvasAspect) {
-              aspectScaleY = canvasAspect / srcAspect;
+            if (srcAspect > targetAspect) {
+              aspectScaleY = targetAspect / srcAspect;
             } else {
-              aspectScaleX = srcAspect / canvasAspect;
+              aspectScaleX = srcAspect / targetAspect;
             }
           } else if (mode === "fill") {
-            if (srcAspect > canvasAspect) {
-              aspectScaleX = srcAspect / canvasAspect;
+            if (srcAspect > targetAspect) {
+              aspectScaleX = srcAspect / targetAspect;
             } else {
-              aspectScaleY = canvasAspect / srcAspect;
+              aspectScaleY = targetAspect / srcAspect;
             }
           }
         }
@@ -719,9 +725,14 @@ export class CompositorEngine {
           : 0;
       const solid = layer.solidColor ?? [0, 0, 0];
 
+      const finalScaleX = layer.scaleX * aspectScaleX * region.w;
+      const finalScaleY = layer.scaleY * aspectScaleY * region.h;
+      const finalOffsetX = region.x + region.w * 0.5 - 0.5 + layer.offsetX * region.w;
+      const finalOffsetY = region.y + region.h * 0.5 - 0.5 + layer.offsetY * region.h;
+
       gl.uniformMatrix3fv(this.uniforms.uHomography, false, homography);
-      gl.uniform2f(this.uniforms.uScale, layer.scaleX * aspectScaleX, layer.scaleY * aspectScaleY);
-      gl.uniform2f(this.uniforms.uOffset, layer.offsetX, layer.offsetY);
+      gl.uniform2f(this.uniforms.uScale, finalScaleX, finalScaleY);
+      gl.uniform2f(this.uniforms.uOffset, finalOffsetX, finalOffsetY);
       gl.uniform1f(this.uniforms.uRotation, (layer.rotation * Math.PI) / 180);
       gl.uniform1f(this.uniforms.uOpacity, alpha);
       gl.uniform1f(this.uniforms.uBrightness, layer.colorGrade.brightness);

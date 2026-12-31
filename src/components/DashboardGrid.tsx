@@ -54,6 +54,7 @@ type ContextMenuState =
 export const DashboardGrid: React.FC = () => {
   const layers = useShowStore((s) => s.layers);
   const columns = useShowStore((s) => s.columns);
+  const outputs = useShowStore((s) => s.outputs);
   const activeColumnId = useShowStore((s) => s.activeColumnId);
   const selection = useShowStore((s) => s.selection);
 
@@ -512,6 +513,35 @@ export const DashboardGrid: React.FC = () => {
                       <span className="text-[10px] font-mono text-slate-400 w-7 text-right">
                         {Math.round(layer.opacity * 100)}%
                       </span>
+                    </div>
+
+                    {/* Layer-to-Output Routing (auto-maps every clip on this layer to a screen slice) */}
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <span className="text-[9px] uppercase tracking-wider text-slate-500 font-bold shrink-0">
+                        Out
+                      </span>
+                      <select
+                        value={layer.targetOutputId ?? ""}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateLayer(layer.id, {
+                            targetOutputId: e.target.value || null,
+                          })
+                        }
+                        title="Route all clips on this layer to a specific Output Canvas Slice"
+                        className={`flex-1 min-w-0 rounded px-1.5 py-0.5 text-[10px] outline-none border transition ${
+                          layer.targetOutputId
+                            ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-200 font-semibold"
+                            : "bg-[#151b28] border-[#252f45] text-slate-400"
+                        }`}
+                      >
+                        <option value="">Full Canvas</option>
+                        {outputs.map((out) => (
+                          <option key={out.id} value={out.id}>
+                            → {out.name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </td>
 

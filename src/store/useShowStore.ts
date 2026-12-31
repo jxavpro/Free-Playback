@@ -98,7 +98,7 @@ function createInitialShow(): {
       opacity: 1,
       muted: false,
       solo: false,
-      blendMode: "screen",
+      blendMode: "normal",
       cornerPin: structuredClone(DEFAULT_CORNER_PIN),
       locked: false,
       color: "#a855f7",
@@ -106,10 +106,10 @@ function createInitialShow(): {
     {
       id: "layer-fx",
       name: "Layer 3 • Overlay / TC",
-      opacity: 0.85,
+      opacity: 1,
       muted: false,
       solo: false,
-      blendMode: "add",
+      blendMode: "normal",
       cornerPin: structuredClone(DEFAULT_CORNER_PIN),
       locked: false,
       color: "#10b981",
@@ -262,8 +262,15 @@ interface ShowStore {
   reorderColumns: (fromId: string, toId: string) => void;
 
   // Clips
+  copiedTransform: Pick<
+    ClipItem,
+    "scaleMode" | "scaleX" | "scaleY" | "offsetX" | "offsetY" | "rotation" | "crop"
+  > | null;
   setClip: (columnId: string, layerId: string, clip: ClipItem | null) => void;
   updateClip: (columnId: string, layerId: string, patch: Partial<ClipItem>) => void;
+  copyClipTransform: (columnId: string, layerId: string) => void;
+  pasteClipTransform: (columnId: string, layerId: string) => void;
+  applyTransformToLayer: (columnId: string, layerId: string) => void;
   assignPatternClip: (columnId: string, layerId: string, pattern: TestPatternType, name: string) => void;
   assignCameraClip: (columnId: string, layerId: string) => void;
   assignSolidClip: (columnId: string, layerId: string, color: string) => void;
@@ -354,6 +361,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     columnId: initial.columns[0].id,
   },
 
+  copiedTransform: null,
   isPlaying: true,
   cueStartTimeMs: Date.now(),
   cueElapsedSec: 0,
@@ -830,6 +838,61 @@ export const useShowStore = create<ShowStore>((set, get) => ({
             ...c.clips,
             [layerId]: { ...existing, ...patch },
           },
+        };
+      }),
+    }));
+    get().syncOutputsNow();
+  },
+
+  copyClipTransform: (columnId, layerId) => {
+    const clip = get().columns.find((c) => c.id === columnId)?.clips[layerId];
+    if (!clip) return;
+    set({
+      copiedTransform: {
+        scaleMode: clip.scaleMode ?? "fit",
+        scaleX: clip.scaleX,
+        scaleY: clip.scaleY,
+        offsetX: clip.offsetX,
+        offsetY: clip.offsetY,
+        rotation: clip.rotation,
+        crop: clip.crop ? { ...clip.crop } : { left: 0, right: 0, top: 0, bottom: 0 },
+      },
+    });
+  },
+
+  pasteClipTransform: (columnId, layerId) => {
+    const t = get().copiedTransform;
+    if (!t) return;
+    get().updateClip(columnId, layerId, {
+      scaleMode: t.scaleMode,
+      scaleX: t.scaleX,
+      scaleY: t.scaleY,
+      offsetX: t.offsetX,
+      offsetY: t.offsetY,
+      rotation: t.rotation,
+      crop: t.crop ? { ...t.crop } : { left: 0, right: 0, top: 0, bottom: 0 },
+    });
+  },
+
+  applyTransformToLayer: (columnId, layerId) => {
+    const source = get().columns.find((c) => c.id === columnId)?.clips[layerId];
+    if (!source) return;
+    const patch = {
+      scaleMode: source.scaleMode ?? "fit",
+      scaleX: source.scaleX,
+      scaleY: source.scaleY,
+      offsetX: source.offsetX,
+      offsetY: source.offsetY,
+      rotation: source.rotation,
+      crop: source.crop ? { ...source.crop } : { left: 0, right: 0, top: 0, bottom: 0 },
+    };
+    set((s) => ({
+      columns: s.columns.map((c) => {
+        const existing = c.clips[layerId];
+        if (!existing) return c;
+        return {
+          ...c,
+          clips: { ...c.clips, [layerId]: { ...existing, ...patch } },
         };
       }),
     }));

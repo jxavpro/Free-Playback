@@ -206,6 +206,10 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
             if (!src) continue;
           }
 
+          const routedOut = layer.targetOutputId
+            ? s.outputs.find((o) => o.id === layer.targetOutputId)
+            : undefined;
+
           renderLayers.push({
             id: `${col.id}-${layer.id}-${clip.id}`,
             source: src,
@@ -215,6 +219,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
             opacity: layer.opacity * mult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
+            targetRegion: routedOut?.slice,
             scaleMode: clip.scaleMode ?? "fit",
             scaleX: clip.scaleX,
             scaleY: clip.scaleY,

@@ -1,5 +1,5 @@
 import React from "react";
-import { Sliders, Film, Layers, Tv2, RotateCcw, Crosshair } from "lucide-react";
+import { Sliders, Film, Layers, Tv2, RotateCcw, Crosshair, Copy, ClipboardPaste } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
 import { openMediaFileDialog } from "../lib/tauriBridge";
 import type { BlendMode, LoopMode, TransitionType } from "../types/show";
@@ -12,8 +12,12 @@ export const InspectorPanel: React.FC = () => {
   const layers = useShowStore((s) => s.layers);
   const outputs = useShowStore((s) => s.outputs);
   const showCornerPinHandles = useShowStore((s) => s.showCornerPinHandles);
+  const copiedTransform = useShowStore((s) => s.copiedTransform);
 
   const updateClip = useShowStore((s) => s.updateClip);
+  const copyClipTransform = useShowStore((s) => s.copyClipTransform);
+  const pasteClipTransform = useShowStore((s) => s.pasteClipTransform);
+  const applyTransformToLayer = useShowStore((s) => s.applyTransformToLayer);
   const assignMediaClip = useShowStore((s) => s.assignMediaClip);
   const updateColumn = useShowStore((s) => s.updateColumn);
   const updateLayer = useShowStore((s) => s.updateLayer);
@@ -220,6 +224,32 @@ export const InspectorPanel: React.FC = () => {
                   className="text-[10px] text-slate-400 hover:text-cyan-300 flex items-center gap-0.5"
                 >
                   <RotateCcw className="w-2.5 h-2.5" /> Reset
+                </button>
+              </div>
+
+              {/* Copy / Paste / Apply Transform to Whole Layer */}
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  onClick={() => copyClipTransform(selectedCol.id, selectedLayer.id)}
+                  className="py-1 px-1.5 rounded text-[10px] font-medium bg-[#161c29] hover:bg-[#222b40] border border-[#263046] text-slate-300 flex items-center justify-center gap-1 transition"
+                  title="Copy this clip's Scale, Pos X/Y, Rotation & Crop"
+                >
+                  <Copy className="w-2.5 h-2.5" /> Copy
+                </button>
+                <button
+                  disabled={!copiedTransform}
+                  onClick={() => pasteClipTransform(selectedCol.id, selectedLayer.id)}
+                  className="py-1 px-1.5 rounded text-[10px] font-medium bg-[#161c29] hover:bg-cyan-500/20 border border-[#263046] hover:border-cyan-400/50 text-slate-200 disabled:opacity-40 flex items-center justify-center gap-1 transition"
+                  title="Paste copied Transform & Crop onto this clip"
+                >
+                  <ClipboardPaste className="w-2.5 h-2.5" /> Paste
+                </button>
+                <button
+                  onClick={() => applyTransformToLayer(selectedCol.id, selectedLayer.id)}
+                  className="py-1 px-1.5 rounded text-[10px] font-medium bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-200 flex items-center justify-center gap-1 transition"
+                  title={`Apply this Transform & Crop to ALL clips on ${selectedLayer.name}`}
+                >
+                  Apply Layer
                 </button>
               </div>
 
@@ -659,6 +689,32 @@ export const InspectorPanel: React.FC = () => {
                 <option value="multiply">Multiply</option>
                 <option value="overlay">Overlay</option>
               </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[10px] text-slate-400">
+                Target Output Routing (Auto-Map Clips)
+              </span>
+              <select
+                value={selectedLayer.targetOutputId ?? ""}
+                onChange={(e) =>
+                  updateLayer(selectedLayer.id, {
+                    targetOutputId: e.target.value || null,
+                  })
+                }
+                className="w-full bg-[#0b0e14] border border-cyan-500/40 rounded px-2 py-1.5 text-xs text-cyan-200 outline-none"
+              >
+                <option value="">Full Master Canvas ({canvasWidth}×{canvasHeight})</option>
+                {outputs.map((out) => (
+                  <option key={out.id} value={out.id}>
+                    → {out.name} ({Math.round(out.slice.w * canvasWidth)}×
+                    {Math.round(out.slice.h * canvasHeight)}px)
+                  </option>
+                ))}
+              </select>
+              <p className="text-[10px] text-slate-500 leading-snug">
+                Every clip dropped onto this layer automatically maps inside the selected output&apos;s canvas slice with aspect ratio preserved.
+              </p>
             </label>
 
             <div className="pt-2 border-t border-[#1f2636] space-y-2">
