@@ -288,6 +288,10 @@ interface ShowStore {
   activeVideoTime: number;
   activeVideoDuration: number;
   seekRequest: { seq: number; timeSec: number } | null;
+  /** True while the user is dragging the timeline / trim handles */
+  isScrubbing: boolean;
+  /** Console master video clock, broadcast to output windows for drift correction */
+  masterClock: { videoTime: number; wallMs: number; rate: number } | null;
   masterOpacity: number;
   blackout: boolean;
   freeze: boolean;
@@ -343,6 +347,8 @@ interface ShowStore {
   setCueElapsed: (sec: number) => void;
   setActiveVideoTiming: (timeSec: number, durationSec: number) => void;
   seekActiveVideo: (timeSec: number) => void;
+  setScrubbing: (scrubbing: boolean) => void;
+  publishMasterClock: (videoTime: number, rate: number) => void;
   goToRemaining: (secondsRemaining: number) => void;
   setFps: (fps: number) => void;
 
@@ -432,6 +438,10 @@ const outputChannel =
     ? new BroadcastChannel("free-playback-sync")
     : null;
 
+// Scrub IPC throttling state
+let lastScrubSyncMs = 0;
+let scrubSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
 export const useShowStore = create<ShowStore>((set, get) => ({
   showName: "Untitled Live Show",
   canvasWidth: 1920,
@@ -454,6 +464,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   activeVideoTime: 0,
   activeVideoDuration: 60,
   seekRequest: null,
+  isScrubbing: false,
+  masterClock: null,
   masterOpacity: 1,
   blackout: false,
   freeze: false,
@@ -702,7 +714,42 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       cueElapsedSec: clamped,
       cueStartTimeMs: Date.now() - clamped * 1000,
       seekRequest: { seq: (s.seekRequest?.seq ?? 0) + 1, timeSec: clamped },
+      masterClock: null,
     }));
+    if (!get().isScrubbing) {
+      get().syncOutputsNow();
+      return;
+    }
+    // While scrubbing, coalesce output IPC to ~15Hz (trailing edge guaranteed)
+    const now = performance.now();
+    if (now - lastScrubSyncMs >= 66) {
+      lastScrubSyncMs = now;
+      get().syncOutputsNow();
+    } else if (!scrubSyncTimer) {
+      scrubSyncTimer = setTimeout(() => {
+        scrubSyncTimer = null;
+        lastScrubSyncMs = performance.now();
+        get().syncOutputsNow();
+      }, 66);
+    }
+  },
+  setScrubbing: (scrubbing) => {
+    if (get().isScrubbing === scrubbing) return;
+    set({ isScrubbing: scrubbing });
+    if (!scrubbing) {
+      if (scrubSyncTimer) {
+        clearTimeout(scrubSyncTimer);
+        scrubSyncTimer = null;
+      }
+      // Issue one final authoritative seek so audio + video + outputs re-lock together
+      const t = get().activeVideoTime;
+      get().seekActiveVideo(t);
+    } else {
+      get().syncOutputsNow();
+    }
+  },
+  publishMasterClock: (videoTime, rate) => {
+    set({ masterClock: { videoTime, wallMs: Date.now(), rate } });
     get().syncOutputsNow();
   },
   goToRemaining: (secondsRemaining) => {
@@ -1439,6 +1486,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       outputs: s.outputs,
       cueStartTimeMs: s.cueStartTimeMs,
       seekRequest: s.seekRequest,
+      isScrubbing: s.isScrubbing,
+      masterClock: s.masterClock,
     };
     outputChannel?.postMessage(payload);
     broadcastOutputState(payload).catch(() => {});

@@ -57,6 +57,51 @@ export const StageMonitor: React.FC = () => {
   const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
   const updateClip = useShowStore((s) => s.updateClip);
   const seekActiveVideo = useShowStore((s) => s.seekActiveVideo);
+  const setScrubbing = useShowStore((s) => s.setScrubbing);
+
+  // ---- Fit-to-area canvas scaling (letterbox at exact master canvas aspect) ----
+  const stageAreaRef = useRef<HTMLDivElement | null>(null);
+  const [areaSize, setAreaSize] = useState<{ w: number; h: number }>({ w: 780, h: 340 });
+  useEffect(() => {
+    const el = stageAreaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (!r) return;
+      setAreaSize((prev) =>
+        Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1
+          ? prev
+          : { w: Math.max(0, r.width), h: Math.max(0, r.height) }
+      );
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const safeCw = Math.max(1, canvasWidth || 1920);
+  const safeCh = Math.max(1, canvasHeight || 1080);
+  const aspect = safeCw / safeCh;
+  const fitSize = (() => {
+    const availW = Math.max(64, areaSize.w);
+    const availH = Math.max(36, areaSize.h);
+    let w = availW;
+    let h = w / aspect;
+    if (h > availH) {
+      h = availH;
+      w = h * aspect;
+    }
+    return { w: Math.floor(w), h: Math.floor(h) };
+  })();
+  const internalRes = (() => {
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    // Cap internal render buffer to ~1080p pixel budget while preserving exact aspect
+    const budgetScale = Math.min(1, Math.sqrt((1920 * 1080) / (safeCw * safeCh)));
+    const maxW = safeCw * budgetScale;
+    const wantW = Math.max(320, fitSize.w * dpr);
+    const w = Math.max(16, Math.round(Math.min(maxW, wantW) / 8) * 8);
+    const h = Math.max(16, Math.round(w / aspect));
+    return { w, h };
+  })();
 
   const activeColumn = columns.find((c) => c.id === activeColumnId);
 
@@ -105,6 +150,7 @@ export const StageMonitor: React.FC = () => {
     let tcAccumulator = 0;
     let clockSec = 0;
     let lastSeekSeq = 0;
+    let clockPublishAccumulator = 0;
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -127,6 +173,8 @@ export const StageMonitor: React.FC = () => {
       const prevCol = state.previousColumnId
         ? state.columns.find((c) => c.id === state.previousColumnId)
         : undefined;
+
+      pool.setScrubbing(state.isScrubbing);
 
       // Apply timeline scrub seek requests immediately to active video elements
       if (state.seekRequest && state.seekRequest.seq !== lastSeekSeq && currCol) {
@@ -154,6 +202,7 @@ export const StageMonitor: React.FC = () => {
         // Extract real HTMLVideoElement currentTime/duration for the primary video clip
         let vTime = elapsed;
         let vDur = 60;
+        let masterVid: HTMLVideoElement | null = null;
         if (currCol) {
           for (const layer of state.layers) {
             const clip = currCol.clips[layer.id];
@@ -162,6 +211,7 @@ export const StageMonitor: React.FC = () => {
               if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
                 vTime = vid.currentTime;
                 vDur = vid.duration;
+                masterVid = vid;
                 break;
               }
             } else if (clip && clip.duration > 0) {
@@ -170,7 +220,23 @@ export const StageMonitor: React.FC = () => {
             }
           }
         }
-        state.setActiveVideoTiming(vTime, vDur);
+        if (!state.isScrubbing) {
+          state.setActiveVideoTiming(vTime, vDur);
+        }
+
+        // Broadcast console master clock ~1Hz so output windows can correct drift
+        clockPublishAccumulator += 0.1;
+        if (
+          clockPublishAccumulator >= 1 &&
+          masterVid &&
+          !masterVid.paused &&
+          !masterVid.seeking &&
+          !state.isScrubbing &&
+          state.outputs.some((o) => o.enabled)
+        ) {
+          clockPublishAccumulator = 0;
+          state.publishMasterClock(masterVid.currentTime, masterVid.playbackRate || 1);
+        }
       }
 
       const transDur = Math.max(0.001, currCol?.transitionDuration ?? 0.5);
@@ -283,7 +349,7 @@ export const StageMonitor: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col bg-[#0a0c11] border-b border-[#232a3b] shrink-0">
+    <div className="flex-1 h-full min-h-0 flex flex-col bg-[#0a0c11] border-b border-[#232a3b] overflow-hidden">
       {/* Stage Monitor Header Strip */}
       <div className="h-8 px-3 bg-[#11151e] border-b border-[#1e2536] flex items-center justify-between text-[11px]">
         <div className="flex items-center gap-2">
@@ -374,23 +440,26 @@ export const StageMonitor: React.FC = () => {
         </div>
       </div>
 
-      {/* Live Compositor Canvas (Dynamically matches Custom Canvas Aspect Ratio) */}
-      <div className="p-3 flex items-center justify-center bg-[#07090d]">
+      {/* Live Compositor Canvas (fits available area at exact Master Canvas aspect ratio) */}
+      <div
+        ref={stageAreaRef}
+        className="flex-1 min-h-0 p-2 flex items-center justify-center bg-[#07090d] overflow-hidden"
+      >
         <div
           ref={containerRef}
           onPointerMove={handlePointerMove}
           onPointerUp={() => setDraggingCorner(null)}
           onPointerLeave={() => setDraggingCorner(null)}
           style={{
-            aspectRatio: `${canvasWidth} / ${canvasHeight}`,
-            maxHeight: "340px",
+            width: fitSize.w,
+            height: fitSize.h,
           }}
-          className="relative w-full max-w-[780px] bg-black rounded overflow-hidden border border-[#232a3b] shadow-2xl shadow-black/70 select-none"
+          className="relative shrink-0 bg-black rounded overflow-hidden border border-[#232a3b] shadow-2xl shadow-black/70 select-none"
         >
           <canvas
             ref={canvasRef}
-            width={Math.min(1920, Math.max(640, canvasWidth))}
-            height={Math.min(1080, Math.max(360, Math.round((Math.min(1920, Math.max(640, canvasWidth)) * canvasHeight) / canvasWidth)))}
+            width={internalRes.w}
+            height={internalRes.h}
             className="w-full h-full block"
           />
 
@@ -598,13 +667,21 @@ export const StageMonitor: React.FC = () => {
               onPointerDown={(e) => {
                 (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
                 setTrimDragMode("scrub");
+                setScrubbing(true);
                 handleTimelineDrag(e, "scrub");
               }}
               onPointerMove={(e) => {
                 if (trimDragMode) handleTimelineDrag(e, trimDragMode);
               }}
-              onPointerUp={() => setTrimDragMode(null)}
-              onPointerCancel={() => setTrimDragMode(null)}
+              onPointerUp={(e) => {
+                if (trimDragMode) handleTimelineDrag(e, trimDragMode);
+                setTrimDragMode(null);
+                setScrubbing(false);
+              }}
+              onPointerCancel={() => {
+                setTrimDragMode(null);
+                setScrubbing(false);
+              }}
               className="relative h-7 bg-[#080b11] border border-[#232c40] rounded cursor-pointer overflow-visible group"
             >
               {/* Subtle tick ruler */}
@@ -653,6 +730,7 @@ export const StageMonitor: React.FC = () => {
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     timelineRef.current?.setPointerCapture(e.pointerId);
+                    setScrubbing(true);
                     setTrimDragMode("in");
                   }}
                   style={{ left: `${inPct}%` }}
@@ -669,6 +747,7 @@ export const StageMonitor: React.FC = () => {
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     timelineRef.current?.setPointerCapture(e.pointerId);
+                    setScrubbing(true);
                     setTrimDragMode("out");
                   }}
                   style={{ left: `${outPct}%` }}

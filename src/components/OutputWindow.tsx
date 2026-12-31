@@ -32,6 +32,8 @@ interface SyncPayload {
   outputs: OutputConfig[];
   cueStartTimeMs: number;
   seekRequest?: { seq: number; timeSec: number } | null;
+  isScrubbing?: boolean;
+  masterClock?: { videoTime: number; wallMs: number; rate: number } | null;
 }
 
 /**
@@ -148,12 +150,29 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
         : undefined;
 
       // Sync video timeline scrub position from console
+      pool.setScrubbing(!!s.isScrubbing);
       if (s.seekRequest && s.seekRequest.seq !== lastSeekSeq && currCol) {
         lastSeekSeq = s.seekRequest.seq;
         for (const layer of s.layers) {
           const clip = currCol.clips[layer.id];
           if (clip && clip.kind === "video") {
             pool.seekClip(clip, s.seekRequest.timeSec);
+          }
+        }
+      }
+
+      // Drift-lock output video to the console master clock (console owns audio)
+      if (s.isPlaying && !s.isScrubbing && s.masterClock && currCol) {
+        const mc = s.masterClock;
+        const ageSec = (Date.now() - mc.wallMs) / 1000;
+        if (ageSec >= 0 && ageSec < 5) {
+          const expected = mc.videoTime + ageSec * (mc.rate || 1);
+          for (const layer of s.layers) {
+            const clip = currCol.clips[layer.id];
+            if (clip && clip.kind === "video") {
+              pool.syncClipToClock(clip, expected, clip.playbackRate || 1);
+              break;
+            }
           }
         }
       }

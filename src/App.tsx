@@ -11,6 +11,13 @@ import { OutputWindow } from "./components/OutputWindow";
 import { useShowStore } from "./store/useShowStore";
 import { isTauriRuntime } from "./lib/tauriBridge";
 import { audioEngine } from "./engine/AudioEngine";
+import { Splitter, usePersistentSize } from "./components/Splitter";
+
+const DEFAULT_STAGE_HEIGHT = 470;
+const DEFAULT_INSPECTOR_WIDTH = 300;
+// Leave room for top bar (~48px), footer (24px), splitter, and a minimum 140px dashboard
+const maxStageHeight = () => Math.max(200, window.innerHeight - 230);
+const maxInspectorWidth = () => Math.max(220, Math.min(640, window.innerWidth - 480));
 
 const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "m4v", "avi", "mpg", "mpeg"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"]);
@@ -54,6 +61,18 @@ export const App: React.FC = () => {
   const outputId = winGlobals.__FPB_OUTPUT_ID__ || params.get("outputId") || "main-stage";
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [stageHeight, setStageHeight] = usePersistentSize(
+    "fpb.layout.stageHeight",
+    DEFAULT_STAGE_HEIGHT,
+    200,
+    maxStageHeight
+  );
+  const [inspectorWidth, setInspectorWidth] = usePersistentSize(
+    "fpb.layout.inspectorWidth",
+    DEFAULT_INSPECTOR_WIDTH,
+    220,
+    maxInspectorWidth
+  );
 
   const activeTab = useShowStore((s) => s.activeTab);
   const refreshMonitors = useShowStore((s) => s.refreshMonitors);
@@ -252,16 +271,38 @@ export const App: React.FC = () => {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Main Workspace: Stage Monitor + Active Mode Panel */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          <StageMonitor />
+          <div className="shrink-0 min-h-0 flex flex-col" style={{ height: stageHeight }}>
+            <StageMonitor />
+          </div>
 
-          {activeTab === "dashboard" && <DashboardGrid />}
-          {activeTab === "cuelist" && <CueListView />}
-          {activeTab === "audio" && <AudioMixerView />}
-          {activeTab === "outputs" && <OutputManagerView />}
+          <Splitter
+            direction="row"
+            title="Drag to resize Stage / Column Dashboard • Double-click to reset"
+            getStartSize={() => stageHeight}
+            onDrag={(d, start) => setStageHeight(start + d)}
+            onReset={() => setStageHeight(DEFAULT_STAGE_HEIGHT)}
+          />
+
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {activeTab === "dashboard" && <DashboardGrid />}
+            {activeTab === "cuelist" && <CueListView />}
+            {activeTab === "audio" && <AudioMixerView />}
+            {activeTab === "outputs" && <OutputManagerView />}
+          </div>
         </main>
 
+        <Splitter
+          direction="col"
+          title="Drag to resize Inspector • Double-click to reset"
+          getStartSize={() => inspectorWidth}
+          onDrag={(d, start) => setInspectorWidth(start - d)}
+          onReset={() => setInspectorWidth(DEFAULT_INSPECTOR_WIDTH)}
+        />
+
         {/* Right Context Inspector */}
-        <InspectorPanel />
+        <div className="shrink-0 min-h-0 flex" style={{ width: inspectorWidth }}>
+          <InspectorPanel />
+        </div>
       </div>
 
       {/* Drag-and-Drop Overlay */}

@@ -36,7 +36,7 @@ export const InspectorPanel: React.FC = () => {
       : undefined;
 
   return (
-    <aside className="w-72 xl:w-80 shrink-0 bg-[#11151e] border-l border-[#232a3b] flex flex-col overflow-hidden select-none">
+    <aside className="w-full min-w-0 shrink-0 bg-[#11151e] border-l border-[#232a3b] flex flex-col overflow-hidden select-none">
       <div className="h-9 px-3 bg-[#141925] border-b border-[#232a3b] flex items-center gap-2 text-xs font-bold text-slate-200 shrink-0">
         <Sliders className="w-3.5 h-3.5 text-cyan-400" />
         <span>Inspector</span>

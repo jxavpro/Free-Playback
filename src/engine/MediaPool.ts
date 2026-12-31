@@ -55,9 +55,66 @@ export class MediaPool {
   private cameraStream: MediaStream | null = null;
   private cameraInitializing = false;
   private isOutputWindow: boolean;
+  /** Latest requested seek target per video while a seek is already in flight */
+  private pendingSeeks = new WeakMap<HTMLVideoElement, number>();
+  /** True while the operator drags the timeline: hold playback + mute to avoid A/V drift */
+  private scrubbing = false;
 
   constructor(opts?: { isOutputWindow?: boolean }) {
     this.isOutputWindow = !!opts?.isOutputWindow;
+  }
+
+  setScrubbing(scrubbing: boolean) {
+    if (this.scrubbing === scrubbing) return;
+    this.scrubbing = scrubbing;
+    if (scrubbing) {
+      for (const v of this.videos.values()) {
+        if (!v.paused) v.pause();
+      }
+    }
+  }
+
+  /**
+   * Coalesced seek: never stack multiple in-flight seeks on one element.
+   * Chromium/WebView2 drifts the audio renderer from video when currentTime is
+   * hammered while a previous seek is pending; we keep only the latest target
+   * and apply it on the next "seeked" event.
+   */
+  private requestSeek(video: HTMLVideoElement, timeSec: number) {
+    const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
+    const target = Math.max(0, Math.min(dur, timeSec));
+    if (video.seeking) {
+      this.pendingSeeks.set(video, target);
+      return;
+    }
+    this.pendingSeeks.delete(video);
+    if (Math.abs(video.currentTime - target) > 0.001) {
+      video.currentTime = target;
+    }
+  }
+
+  private flushPendingSeek(video: HTMLVideoElement) {
+    const pending = this.pendingSeeks.get(video);
+    if (pending === undefined) return;
+    this.pendingSeeks.delete(video);
+    video.currentTime = pending;
+  }
+
+  /** Gently correct a playing video toward an expected master time (output windows). */
+  syncClipToClock(clip: ClipItem, expectedTime: number, masterRate: number) {
+    const video = this.getVideoForClip(clip);
+    if (!video || video.paused || video.seeking || !Number.isFinite(video.duration)) return;
+    const base = Math.max(0.25, Math.min(2, masterRate || 1));
+    const drift = expectedTime - video.currentTime;
+    if (Math.abs(drift) > 0.25) {
+      this.requestSeek(video, expectedTime);
+      video.playbackRate = base;
+    } else if (Math.abs(drift) > 0.03) {
+      // Nudge playback rate up to ±5% to converge smoothly without a visible jump
+      video.playbackRate = base * (1 + Math.max(-0.05, Math.min(0.05, drift * 0.5)));
+    } else if (video.playbackRate !== base) {
+      video.playbackRate = base;
+    }
   }
 
   private hookVideoFrameCallback(video: HTMLVideoElement) {
@@ -150,6 +207,8 @@ export class MediaPool {
       video.volume = this.isOutputWindow ? 0 : 1;
       this.videos.set(key, video);
       this.hookVideoFrameCallback(video);
+      const vRef = video;
+      vRef.addEventListener("seeked", () => this.flushPendingSeek(vRef));
 
       if (!this.isOutputWindow) {
         audioEngine.attachMediaElement(video, layerId, clip.volume);
@@ -158,38 +217,45 @@ export class MediaPool {
 
     video.loop = clip.loopMode === "loop";
     const rate = Math.max(0.25, Math.min(2, clip.playbackRate || 1));
-    if (video.playbackRate !== rate) video.playbackRate = rate;
+    // Allow small drift-correction nudges (±6%) applied by syncClipToClock
+    if (Math.abs(video.playbackRate - rate) > rate * 0.06) video.playbackRate = rate;
 
     if (this.isOutputWindow) {
       if (!video.muted) video.muted = true;
     } else {
-      video.muted = clip.volume <= 0.001;
+      // Mute while scrubbing so no garbled/desynced audio bursts escape
+      const wantMuted = this.scrubbing || clip.volume <= 0.001;
+      if (video.muted !== wantMuted) video.muted = wantMuted;
       audioEngine.attachMediaElement(video, layerId, clip.volume);
     }
 
-    // Enforce In/Out trim points
+    const seekBusy = video.seeking || this.pendingSeeks.has(video);
+
+    // Enforce In/Out trim points (skip while scrubbing so the operator can preview freely)
     const inPt = Math.max(0, clip.inPoint || 0);
     const outPt = clip.outPoint > inPt ? clip.outPoint : video.duration || 0;
-    if (Number.isFinite(video.duration) && video.duration > 0) {
+    if (!this.scrubbing && !seekBusy && Number.isFinite(video.duration) && video.duration > 0) {
       if (video.currentTime < inPt - 0.05) {
-        video.currentTime = inPt;
-      }
-      if (outPt > inPt && video.currentTime >= outPt) {
+        this.requestSeek(video, inPt);
+      } else if (outPt > inPt && video.currentTime >= outPt) {
         if (clip.loopMode === "loop") {
-          video.currentTime = inPt;
-        } else {
+          this.requestSeek(video, inPt);
+        } else if (!video.paused) {
           video.pause();
         }
       }
     }
 
-    if (isPlaying && video.paused && video.readyState >= 2) {
+    const wantPlay = isPlaying && !this.scrubbing;
+    if (wantPlay && video.paused && !seekBusy && video.readyState >= 3) {
       video.play().catch(() => {
         if (video) {
           video.muted = true;
           video.play().catch(() => {});
         }
       });
+    } else if ((!wantPlay || seekBusy) && !video.paused && this.scrubbing) {
+      video.pause();
     } else if (!isPlaying && !video.paused) {
       video.pause();
     }
@@ -205,7 +271,10 @@ export class MediaPool {
   seekClip(clip: ClipItem, timeSec: number) {
     const video = this.getVideoForClip(clip);
     if (video && Number.isFinite(video.duration)) {
-      video.currentTime = Math.max(0, Math.min(video.duration, timeSec));
+      // Pause during the seek; getOrCreateVideo resumes playback only after
+      // "seeked" fires so audio and video restart from the same decoded frame.
+      if (!video.paused) video.pause();
+      this.requestSeek(video, timeSec);
     }
   }
 

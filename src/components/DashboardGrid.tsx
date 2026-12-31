@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Plus,
   Trash2,
@@ -48,6 +48,28 @@ export const DashboardGrid: React.FC = () => {
   const assignSolidClip = useShowStore((s) => s.assignSolidClip);
 
   const [pickerCell, setPickerCell] = useState<{ columnId: string; layerId: string } | null>(null);
+
+  // Drag-resizable column width (persisted); clip cell height scales with it
+  const [colWidth, setColWidthRaw] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem("fpb.dashboard.colWidth"));
+      if (Number.isFinite(v) && v >= 120 && v <= 520) return v;
+    } catch {
+      /* ignore */
+    }
+    return 176;
+  });
+  const setColWidth = (v: number) => {
+    const c = Math.round(Math.max(120, Math.min(520, v)));
+    setColWidthRaw(c);
+    try {
+      localStorage.setItem("fpb.dashboard.colWidth", String(c));
+    } catch {
+      /* ignore */
+    }
+  };
+  const colDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const cellHeight = Math.round(Math.max(64, Math.min(200, colWidth * 0.46)));
 
   const handleLoadLocalFile = async (columnId: string, layerId: string) => {
     setPickerCell(null);
@@ -111,7 +133,10 @@ export const DashboardGrid: React.FC = () => {
 
       {/* Scrollable Matrix */}
       <div className="flex-1 overflow-auto relative">
-        <table className="border-collapse w-max min-w-full">
+        <table
+          className="border-collapse w-max min-w-full"
+          style={{ ["--fpb-cell-h" as string]: `${cellHeight}px` } as React.CSSProperties}
+        >
           <thead>
             <tr className="bg-[#11151f] sticky top-0 z-20">
               {/* Top-Left Layer Header */}
@@ -127,7 +152,8 @@ export const DashboardGrid: React.FC = () => {
                 return (
                   <th
                     key={col.id}
-                    className={`w-44 min-w-44 border-b border-r border-[#232a3b] p-0 align-top transition ${
+                    style={{ width: colWidth, minWidth: colWidth, maxWidth: colWidth }}
+                    className={`relative border-b border-r border-[#232a3b] p-0 align-top transition ${
                       isActive
                         ? "bg-emerald-500/15"
                         : isSelected
@@ -195,6 +221,36 @@ export const DashboardGrid: React.FC = () => {
                         )}
                       </div>
                     </div>
+
+                    {/* Drag handle: resize all cue columns */}
+                    <div
+                      title="Drag to resize columns • Double-click to reset"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                        colDragRef.current = { startX: e.clientX, startW: colWidth };
+                        document.body.style.cursor = "col-resize";
+                      }}
+                      onPointerMove={(e) => {
+                        const d = colDragRef.current;
+                        if (d) setColWidth(d.startW + (e.clientX - d.startX));
+                      }}
+                      onPointerUp={() => {
+                        colDragRef.current = null;
+                        document.body.style.cursor = "";
+                      }}
+                      onPointerCancel={() => {
+                        colDragRef.current = null;
+                        document.body.style.cursor = "";
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setColWidth(176);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute top-0 -right-1 w-2 h-full z-10 cursor-col-resize touch-none hover:bg-cyan-400/50 active:bg-cyan-400/80"
+                    />
                   </th>
                 );
               })}
@@ -339,7 +395,7 @@ export const DashboardGrid: React.FC = () => {
                               })
                             }
                             onDoubleClick={() => triggerColumn(col.id)}
-                            className={`h-20 rounded-md p-2 flex flex-col justify-between cursor-pointer border transition ${
+                            className={`h-[var(--fpb-cell-h)] rounded-md p-2 flex flex-col justify-between cursor-pointer border transition ${
                               isCellSelected
                                 ? "bg-[#1c263b] border-cyan-400 shadow shadow-cyan-500/20"
                                 : isColActive
@@ -386,7 +442,7 @@ export const DashboardGrid: React.FC = () => {
                                   : { columnId: col.id, layerId: layer.id }
                               )
                             }
-                            className="w-full h-20 rounded-md border border-dashed border-[#242c3e] hover:border-cyan-500/50 hover:bg-[#141a27] flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-cyan-300 transition"
+                            className="w-full h-[var(--fpb-cell-h)] rounded-md border border-dashed border-[#242c3e] hover:border-cyan-500/50 hover:bg-[#141a27] flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-cyan-300 transition"
                           >
                             <Plus className="w-4 h-4" />
                             <span className="text-[10px]">Add Media</span>
