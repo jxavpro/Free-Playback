@@ -471,7 +471,9 @@ fn ensure_gpu_initialized(state: &NativeGpuState) -> Result<(), String> {
                     if let Some(core) = core_guard.as_mut() {
                         if !core.outputs.is_empty() {
                             if let Some(ref show) = show_opt {
-                                render_all_native_outputs(core, show, boot.elapsed().as_secs_f32());
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    render_all_native_outputs(core, show, boot.elapsed().as_secs_f32());
+                                }));
                             }
                         }
                     }
@@ -999,6 +1001,24 @@ pub async fn open_native_output(
     let phys_size = win_arc
         .inner_size()
         .unwrap_or(PhysicalSize::new(target.width.max(640), target.height.max(360)));
+
+    // Detach wgpu surface BEFORE OS destroys the HWND to prevent DX12 access violation crashes
+    {
+        let core_for_ev = Arc::clone(&state.core);
+        let out_id_for_ev = req.output_id.clone();
+        win_arc.on_window_event(move |event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                if let Ok(mut guard) = core_for_ev.lock() {
+                    if let Some(core) = guard.as_mut() {
+                        core.outputs.remove(&out_id_for_ev);
+                    }
+                }
+            }
+        });
+    }
 
     let mut guard = state.core.lock().map_err(|_| "GPU lock poisoned".to_string())?;
     let core = guard

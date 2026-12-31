@@ -15,6 +15,7 @@ use osc::OscServerState;
 
 /// Spawns a subprocess without flashing a CMD console window on Windows 11.
 pub fn hidden_command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
     let mut cmd = std::process::Command::new(program);
     #[cfg(target_os = "windows")]
     {
@@ -27,13 +28,20 @@ pub fn hidden_command(program: &str) -> std::process::Command {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Enable full GPU rasterization, zero-copy D3D11 hardware video decode, and ignore GPU blocklist in WebView2
+    // Log any Rust panic to %TEMP%/free-playback-crash.log for easy Windows diagnostics
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = std::env::temp_dir().join("free-playback-crash.log");
+        let _ = std::fs::write(log_path, format!("Free-Playback Panic: {info}\n"));
+    }));
+
+    // Keep GPU rasterization enabled without forcing experimental zero-copy / D3D11 flags
+    // that can crash Intel Iris Xe WebView2 drivers on Windows 11.
     #[cfg(target_os = "windows")]
     {
         if std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err() {
             std::env::set_var(
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-accelerated-video-decode --enable-features=D3D11VideoDecoder,MediaFoundationD3D11VideoCapture --autoplay-policy=no-user-gesture-required",
+                "--ignore-gpu-blocklist --autoplay-policy=no-user-gesture-required",
             );
         }
     }
