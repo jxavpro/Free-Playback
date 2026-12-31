@@ -57,6 +57,7 @@ export const StageMonitor: React.FC = () => {
   const updateOutput = useShowStore((s) => s.updateOutput);
   const resetOutputCornerPin = useShowStore((s) => s.resetOutputCornerPin);
   const updateClip = useShowStore((s) => s.updateClip);
+  const setSelection = useShowStore((s) => s.setSelection);
   const seekActiveVideo = useShowStore((s) => s.seekActiveVideo);
   const setScrubbing = useShowStore((s) => s.setScrubbing);
 
@@ -779,6 +780,115 @@ export const StageMonitor: React.FC = () => {
                 <div className="w-2.5 h-2.5 -ml-[4px] -mt-[1px] bg-cyan-300 rotate-45 rounded-[1px]" />
               </div>
             </div>
+
+            {/* Multi-Layer Timeline Lanes (each layer in the active cue) */}
+            {layers.length > 0 && (
+              <div className="flex flex-col gap-0.5 max-h-24 overflow-y-auto pt-0.5">
+                {layers.map((layer) => {
+                  const lClip = activeColumn?.clips[layer.id];
+                  const isSel =
+                    selection?.type === "clip" &&
+                    selection.columnId === activeColumn?.id &&
+                    selection.layerId === layer.id;
+                  const lIn = lClip ? Math.max(0, lClip.inPoint || 0) : 0;
+                  const lOut =
+                    lClip && lClip.outPoint > lIn
+                      ? Math.min(dur, lClip.outPoint)
+                      : dur;
+                  const lInPct = Math.max(0, Math.min(100, (lIn / dur) * 100));
+                  const lOutPct = Math.max(lInPct + 2, Math.min(100, (lOut / dur) * 100));
+
+                  return (
+                    <div
+                      key={layer.id}
+                      className="flex items-center gap-1.5 h-5 text-[10px]"
+                    >
+                      {/* Layer Label */}
+                      <button
+                        onClick={() =>
+                          lClip && activeColumn
+                            ? setSelection({
+                                type: "clip",
+                                columnId: activeColumn.id,
+                                layerId: layer.id,
+                              })
+                            : setSelection({ type: "layer", layerId: layer.id })
+                        }
+                        className={`w-36 shrink-0 flex items-center gap-1.5 px-1.5 h-full rounded border truncate text-left transition ${
+                          isSel
+                            ? "bg-[#1a2438] border-cyan-500/50 text-cyan-200"
+                            : "bg-[#0b0f18] border-[#1e2638] text-slate-300 hover:border-slate-500"
+                        } ${layer.muted ? "opacity-45" : ""}`}
+                        title={layer.name}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: layer.color }}
+                        />
+                        <span className="truncate flex-1 font-medium">{layer.name}</span>
+                        {layer.muted && (
+                          <span className="text-[9px] text-rose-400 font-bold">M</span>
+                        )}
+                        {layer.solo && (
+                          <span className="text-[9px] text-amber-300 font-bold">S</span>
+                        )}
+                      </button>
+
+                      {/* Layer Clip Track Lane */}
+                      <div
+                        onPointerDown={(e) => {
+                          if (lClip && activeColumn) {
+                            setSelection({
+                              type: "clip",
+                              columnId: activeColumn.id,
+                              layerId: layer.id,
+                            });
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const ratio = Math.max(
+                            0,
+                            Math.min(1, (e.clientX - rect.left) / rect.width)
+                          );
+                          seekActiveVideo(Number((ratio * dur).toFixed(2)));
+                        }}
+                        className="relative flex-1 h-full bg-[#080b11] border border-[#1d2536] rounded overflow-hidden cursor-pointer"
+                      >
+                        {lClip && lClip.kind !== "empty" ? (
+                          <div
+                            style={{
+                              left: `${lInPct}%`,
+                              width: `${Math.max(2, lOutPct - lInPct)}%`,
+                              backgroundColor: `${layer.color}33`,
+                              borderColor: `${layer.color}99`,
+                            }}
+                            className={`absolute top-0 bottom-0 border rounded-sm px-1.5 flex items-center justify-between gap-1 overflow-hidden ${
+                              layer.muted ? "opacity-35" : ""
+                            }`}
+                          >
+                            <span className="truncate text-[9px] font-semibold text-slate-100">
+                              {lClip.name}
+                            </span>
+                            <span className="text-[8px] font-mono uppercase text-slate-300/80 shrink-0">
+                              {lClip.kind}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="h-full flex items-center px-2 text-[9px] text-slate-600 italic">
+                            Empty
+                          </div>
+                        )}
+
+                        {/* Synchronized Playhead Line across all layers */}
+                        <div
+                          className="absolute top-0 bottom-0 w-0.5 bg-cyan-300/80 pointer-events-none"
+                          style={{ left: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         );
       })()}

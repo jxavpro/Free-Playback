@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
+import { CanvasMapper } from "./CanvasMapper";
 import type { TestPatternType } from "../types/show";
 
 export const OutputManagerView: React.FC = () => {
@@ -139,6 +140,9 @@ export const OutputManagerView: React.FC = () => {
           ))}
         </div>
       </section>
+
+      {/* Section 0A: Visual Master Canvas Output Mapping */}
+      <CanvasMapper />
 
       {/* Section 0B: Instant Test Pattern Generator (Outputs & I/O) */}
       <section className="bg-[#121621] border border-[#222a3c] rounded-lg p-4">
