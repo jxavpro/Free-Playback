@@ -138,6 +138,24 @@ export const App: React.FC = () => {
       }
 
       const store = useShowStore.getState();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        store.killPlayback();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+        e.preventDefault();
+        store.undo();
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        ((e.shiftKey && (e.key === "z" || e.key === "Z")) || e.key === "y" || e.key === "Y")
+      ) {
+        e.preventDefault();
+        store.redo();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
         if (
           store.selection?.type === "clip" &&
@@ -161,9 +179,18 @@ export const App: React.FC = () => {
         }
         return;
       }
+      if (e.key === "Enter" && store.previewColumnId) {
+        e.preventDefault();
+        store.takePreviewLive();
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
-        store.goNext();
+        if (store.previewColumnId) {
+          store.takePreviewLive();
+        } else {
+          store.goNext();
+        }
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         store.goNext();

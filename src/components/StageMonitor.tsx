@@ -92,6 +92,10 @@ export const StageMonitor: React.FC = () => {
   };
 
   const activeColumnId = useShowStore((s) => s.activeColumnId);
+  const previewColumnId = useShowStore((s) => s.previewColumnId);
+  const playbackKilled = useShowStore((s) => s.playbackKilled);
+  const takePreviewLive = useShowStore((s) => s.takePreviewLive);
+  const setPreviewColumn = useShowStore((s) => s.setPreviewColumn);
   const canvasWidth = useShowStore((s) => s.canvasWidth);
   const canvasHeight = useShowStore((s) => s.canvasHeight);
   const columns = useShowStore((s) => s.columns);
@@ -247,6 +251,7 @@ export const StageMonitor: React.FC = () => {
     let tcAccumulator = 0;
     let clockSec = 0;
     let lastSeekSeq = 0;
+    let lastTriggerSeq = 0;
     let clockPublishAccumulator = 0;
     let lastAutoAdvancedKey = "";
 
@@ -267,25 +272,42 @@ export const StageMonitor: React.FC = () => {
       const state = useShowStore.getState();
       if (state.freeze) return;
 
+      const killed = state.playbackKilled;
+      const previewCol = state.previewColumnId
+        ? state.columns.find((c) => c.id === state.previewColumnId)
+        : undefined;
       const currCol = state.columns.find((c) => c.id === state.activeColumnId);
       const prevCol = state.previousColumnId
         ? state.columns.find((c) => c.id === state.previousColumnId)
         : undefined;
+      const displayCol = previewCol || currCol;
+      const effectivePlaying = state.isPlaying && !killed && !previewCol;
 
       pool.setScrubbing(state.isScrubbing);
 
-      // Apply timeline scrub seek requests immediately to active video elements
-      if (state.seekRequest && state.seekRequest.seq !== lastSeekSeq && currCol) {
-        lastSeekSeq = state.seekRequest.seq;
+      // Rewind ALL videos in column to their inPoint whenever a column is triggered or restarted
+      if (state.columnTriggerSeq !== lastTriggerSeq && currCol) {
+        lastTriggerSeq = state.columnTriggerSeq;
         for (const layer of state.layers) {
           const clip = currCol.clips[layer.id];
+          if (clip && clip.kind === "video") {
+            pool.seekClip(clip, Math.max(0, clip.inPoint || 0));
+          }
+        }
+      }
+
+      // Apply timeline scrub seek requests immediately to active video elements
+      if (state.seekRequest && state.seekRequest.seq !== lastSeekSeq && displayCol) {
+        lastSeekSeq = state.seekRequest.seq;
+        for (const layer of state.layers) {
+          const clip = displayCol.clips[layer.id];
           if (clip && clip.kind === "video") {
             pool.seekClip(clip, state.seekRequest.timeSec);
           }
         }
       }
 
-      if (state.isPlaying) {
+      if (effectivePlaying) {
         clockSec += dt;
       }
 
@@ -294,7 +316,7 @@ export const StageMonitor: React.FC = () => {
       if (tcAccumulator >= 0.1) {
         tcAccumulator = 0;
         const elapsed = (Date.now() - state.cueStartTimeMs) / 1000;
-        if (state.isPlaying) {
+        if (effectivePlaying) {
           state.setCueElapsed(elapsed);
         }
         // Extract real HTMLVideoElement currentTime/duration for the primary video clip
@@ -302,9 +324,9 @@ export const StageMonitor: React.FC = () => {
         let vDur = 60;
         let masterVid: HTMLVideoElement | null = null;
         let primaryVideoClip: ClipItem | null = null;
-        if (currCol) {
+        if (displayCol) {
           for (const layer of state.layers) {
-            const clip = currCol.clips[layer.id];
+            const clip = displayCol.clips[layer.id];
             if (clip && clip.kind === "video") {
               const vid = pool.getVideoForClip(clip);
               if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
@@ -320,19 +342,23 @@ export const StageMonitor: React.FC = () => {
             }
           }
         }
-        if (!state.isScrubbing) {
+        if (!state.isScrubbing && !killed) {
           state.setActiveVideoTiming(vTime, vDur);
         }
 
-        // Auto-Advance to Next Column when armed (column autoFollow or primary clip autoFollow)
-        if (currCol && state.isPlaying && !state.isScrubbing) {
+        // Auto-Advance to Next / Specific Cue # when armed (column autoFollow or primary clip autoFollow)
+        if (currCol && effectivePlaying && !state.isScrubbing) {
           const wantAuto =
             currCol.autoFollow || primaryVideoClip?.loopMode === "autoFollow";
           if (wantAuto) {
+            const targetId = currCol.autoFollowTargetId;
+            const targetExists = targetId
+              ? state.columns.some((c) => c.id === targetId)
+              : false;
             const curIdx = state.columns.findIndex((c) => c.id === currCol.id);
             const hasNext = curIdx >= 0 && curIdx < state.columns.length - 1;
             const advKey = `${currCol.id}@${state.cueStartTimeMs}`;
-            if (hasNext && lastAutoAdvancedKey !== advKey) {
+            if ((targetExists || hasNext) && lastAutoAdvancedKey !== advKey) {
               let shouldAdvance = false;
               if (masterVid && primaryVideoClip) {
                 const effOut =
@@ -350,7 +376,11 @@ export const StageMonitor: React.FC = () => {
               }
               if (shouldAdvance) {
                 lastAutoAdvancedKey = advKey;
-                state.goNext();
+                if (targetExists && targetId) {
+                  state.triggerColumn(targetId);
+                } else {
+                  state.goNext();
+                }
               }
             }
           }
@@ -358,11 +388,11 @@ export const StageMonitor: React.FC = () => {
 
         // Feed monotonic console audio/video clock to native Rust wgpu projector at 10Hz (zero JSON overhead)
         const hasLiveOutputs = state.outputs.some((o) => o.enabled);
-        if (hasLiveOutputs && masterVid && !masterVid.seeking) {
+        if (hasLiveOutputs && masterVid && !masterVid.seeking && !previewCol) {
           syncNativeClock(
             state.isScrubbing ? state.activeVideoTime : masterVid.currentTime,
             masterVid.playbackRate || 1,
-            state.isPlaying && !masterVid.paused,
+            effectivePlaying && !masterVid.paused,
             state.isScrubbing
           );
         }
@@ -375,6 +405,7 @@ export const StageMonitor: React.FC = () => {
           !masterVid.paused &&
           !masterVid.seeking &&
           !state.isScrubbing &&
+          !previewCol &&
           hasLiveOutputs
         ) {
           clockPublishAccumulator = 0;
@@ -385,7 +416,7 @@ export const StageMonitor: React.FC = () => {
       const transDur = Math.max(0.001, currCol?.transitionDuration ?? 0.5);
       const transElapsed = (now - state.transitionStartedAt) / 1000;
       const rawProgress =
-        currCol?.transition === "cut" || !prevCol
+        previewCol || currCol?.transition === "cut" || !prevCol
           ? 1
           : Math.max(0, Math.min(1, transElapsed / transDur));
 
@@ -396,7 +427,8 @@ export const StageMonitor: React.FC = () => {
 
       const collectColumnLayers = (
         col: typeof currCol,
-        opacityMult: number
+        opacityMult: number,
+        allowPlay: boolean
       ) => {
         if (!col || opacityMult <= 0.001) return;
         const cueTime = Math.max(0, state.activeVideoTime);
@@ -406,12 +438,12 @@ export const StageMonitor: React.FC = () => {
           const clip = col.clips[layer.id];
           if (!clip || clip.kind === "empty") continue;
 
-          // Respect NLE timeline startTime offset (and non-looping clip end)
+          // Respect NLE timeline startTime offset (and playOnceClear end for non-video clips)
           const clipStart = Math.max(0, clip.startTime ?? 0);
-          if (clipStart > 0.02 && cueTime < clipStart) {
+          if (!previewCol && clipStart > 0.02 && cueTime < clipStart) {
             continue;
           }
-          if (clip.loopMode !== "loop" && clip.outPoint > clip.inPoint) {
+          if (!previewCol && clip.loopMode === "playOnceClear" && clip.kind !== "video" && clip.outPoint > clip.inPoint) {
             const clipEnd = clipStart + (clip.outPoint - clip.inPoint);
             if (cueTime > clipEnd + 0.05) {
               continue;
@@ -424,7 +456,7 @@ export const StageMonitor: React.FC = () => {
             if (clip.kind === "video" && clip.src) {
               activeVideoKeys.add(`${clip.id}::${clip.src}`);
             }
-            src = pool.getSourceElement(clip, clockSec, state.isPlaying, tc, layer.id);
+            src = pool.getSourceElement(clip, clockSec, allowPlay, tc, layer.id);
             if (!src) continue;
           }
 
@@ -455,22 +487,27 @@ export const StageMonitor: React.FC = () => {
       };
 
       const transType = currCol?.transition ?? "fade";
-      if (rawProgress < 1 && prevCol) {
-        if (transType === "dipBlack") {
-          if (rawProgress < 0.5) {
-            collectColumnLayers(prevCol, 1 - rawProgress * 2);
+      if (previewCol) {
+        // Preview Mode: show the previewed column paused on Stage without affecting Live outputs
+        collectColumnLayers(previewCol, 1, false);
+      } else if (!killed) {
+        if (rawProgress < 1 && prevCol) {
+          if (transType === "dipBlack") {
+            if (rawProgress < 0.5) {
+              collectColumnLayers(prevCol, 1 - rawProgress * 2, effectivePlaying);
+            } else {
+              collectColumnLayers(currCol, (rawProgress - 0.5) * 2, effectivePlaying);
+            }
+          } else if (transType === "wipeLeft" || transType === "wipeRight") {
+            collectColumnLayers(prevCol, 1, effectivePlaying);
+            collectColumnLayers(currCol, 1, effectivePlaying);
           } else {
-            collectColumnLayers(currCol, (rawProgress - 0.5) * 2);
+            collectColumnLayers(prevCol, 1 - rawProgress, effectivePlaying);
+            collectColumnLayers(currCol, rawProgress, effectivePlaying);
           }
-        } else if (transType === "wipeLeft" || transType === "wipeRight") {
-          collectColumnLayers(prevCol, 1);
-          collectColumnLayers(currCol, 1);
         } else {
-          collectColumnLayers(prevCol, 1 - rawProgress);
-          collectColumnLayers(currCol, rawProgress);
+          collectColumnLayers(currCol, 1, effectivePlaying);
         }
-      } else {
-        collectColumnLayers(currCol, 1);
       }
 
       pool.pauseAllExcept(activeVideoKeys);
@@ -479,7 +516,7 @@ export const StageMonitor: React.FC = () => {
         layers: renderLayers,
         timeSec: clockSec,
         masterOpacity: state.masterOpacity,
-        blackout: state.blackout,
+        blackout: !previewCol && (state.blackout || killed),
         outputMode: state.stagePreviewMode,
         transitionType: rawProgress < 1 ? transType : undefined,
         transitionProgress: rawProgress,
@@ -738,6 +775,52 @@ export const StageMonitor: React.FC = () => {
       >
         <div
           ref={containerRef}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || showCornerPinHandles || showLayerMap) return;
+            const stageCol = previewColumnId
+              ? columns.find((c) => c.id === previewColumnId)
+              : activeColumn;
+            if (!stageCol || !containerRef.current) return;
+            const rect = containerRef.current.getBoundingClientRect();
+            const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+            const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+
+            // Hit-test active layers from topmost to bottommost
+            let hit: { layerId: string; clip: ClipItem } | null = null;
+            for (let i = layers.length - 1; i >= 0; i--) {
+              const l = layers[i];
+              if (l.muted || l.locked) continue;
+              const c = stageCol.clips[l.id];
+              if (!c || c.kind === "empty") continue;
+              const routedOut = l.targetOutputId
+                ? outputs.find((o) => o.id === l.targetOutputId)
+                : undefined;
+              const reg = routedOut?.slice ?? { x: 0, y: 0, w: 1, h: 1 };
+              const cx = reg.x + reg.w * 0.5 + c.offsetX * reg.w;
+              const cy = reg.y + reg.h * 0.5 + c.offsetY * reg.h;
+              const hw = (c.scaleX * reg.w) / 2;
+              const hh = (c.scaleY * reg.h) / 2;
+              if (nx >= cx - hw && nx <= cx + hw && ny >= cy - hh && ny <= cy + hh) {
+                hit = { layerId: l.id, clip: c };
+                break;
+              }
+            }
+            if (!hit) return;
+            containerRef.current.setPointerCapture(e.pointerId);
+            setSelection({ type: "clip", columnId: stageCol.id, layerId: hit.layerId });
+            setActiveLayerDragId(hit.layerId);
+            layerMapDragRef.current = {
+              mode: "move",
+              columnId: stageCol.id,
+              layerId: hit.layerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              origOffsetX: hit.clip.offsetX,
+              origOffsetY: hit.clip.offsetY,
+              origScaleX: hit.clip.scaleX,
+              origScaleY: hit.clip.scaleY,
+            };
+          }}
           onPointerMove={handlePointerMove}
           onPointerUp={() => {
             setDraggingCorner(null);
@@ -755,7 +838,13 @@ export const StageMonitor: React.FC = () => {
             width: fitSize.w,
             height: fitSize.h,
           }}
-          className="relative shrink-0 bg-black rounded overflow-hidden border border-[#232a3b] shadow-2xl shadow-black/70 select-none"
+          className={`relative shrink-0 bg-black rounded overflow-hidden border shadow-2xl shadow-black/70 select-none ${
+            previewColumnId
+              ? "border-amber-400 ring-2 ring-amber-500/40"
+              : playbackKilled
+              ? "border-rose-500/70"
+              : "border-[#232a3b]"
+          } ${!showCornerPinHandles ? "cursor-move" : ""}`}
         >
           <canvas
             ref={canvasRef}
@@ -764,8 +853,56 @@ export const StageMonitor: React.FC = () => {
             className="w-full h-full block"
           />
 
-          {/* Canvas Mapping Output Slices Overlay (shown whenever Guides OR Layer Map is enabled) */}
-          {(showSafeGuides || showLayerMap) && (
+          {/* Preview Mode Banner (Previewing a column on Stage without touching Live Outputs) */}
+          {previewColumnId && (() => {
+            const pCol = columns.find((c) => c.id === previewColumnId);
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-2 left-2 right-2 z-30 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-amber-950/90 border border-amber-400/70 backdrop-blur-sm text-xs shadow-lg"
+              >
+                <div className="flex items-center gap-2 text-amber-200 font-semibold truncate">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-400 text-black font-mono text-[10px] font-bold">
+                    PREVIEW
+                  </span>
+                  <span className="truncate">
+                    Cue {pCol?.number} • {pCol?.name} (Live outputs unchanged)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={takePreviewLive}
+                    className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#04150e] font-bold text-[11px] transition"
+                  >
+                    TAKE LIVE
+                  </button>
+                  <button
+                    onClick={() => setPreviewColumn(null)}
+                    className="px-2 py-1 rounded bg-black/50 hover:bg-black/80 text-amber-200 text-[11px] transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Playback Killed Banner (after Esc) */}
+          {playbackKilled && !previewColumnId && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+              <div className="px-3.5 py-2 rounded-md bg-black/80 border border-rose-500/60 text-center">
+                <div className="text-xs font-bold tracking-wider uppercase text-rose-400">
+                  Playback Killed (ESC)
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Outputs cleared • Click a column or press Play to resume
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Canvas Mapping Output Slices Overlay (shown whenever Guides, Layer Map, or active drag is enabled) */}
+          {(showSafeGuides || showLayerMap || activeLayerDragId !== null) && (
             <div className="pointer-events-none absolute inset-0 z-[8]">
               {outputs.map((out, idx) => {
                 const sliceColors = ["#06b6d4", "#a855f7", "#10b981", "#f59e0b", "#ec4899", "#3b82f6"];

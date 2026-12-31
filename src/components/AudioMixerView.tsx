@@ -9,6 +9,7 @@ export const AudioMixerView: React.FC = () => {
   const masterMuted = useShowStore((s) => s.masterMuted);
   const audioDevices = useShowStore((s) => s.audioDevices);
   const selectedAudioDeviceId = useShowStore((s) => s.selectedAudioDeviceId);
+  const audioDeviceStatus = useShowStore((s) => s.audioDeviceStatus);
   const layerAudio = useShowStore((s) => s.layerAudio);
 
   const setMasterVolume = useShowStore((s) => s.setMasterVolume);
@@ -54,13 +55,26 @@ export const AudioMixerView: React.FC = () => {
               Route Master Program audio to any physical interface (HDMI, Dante Virtual Soundcard, USB DAC, Headphones). Fullscreen video outputs are muted automatically to prevent echo.
             </p>
           </div>
-          <button
-            onClick={() => refreshAudioDevices()}
-            className="px-2.5 py-1.5 rounded bg-[#1b2234] hover:bg-[#242e45] text-slate-200 text-xs font-medium flex items-center gap-1.5 transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh Audio Devices
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => audioEngine.playTestTone()}
+              className="px-2.5 py-1.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition"
+              title="Play a 1kHz test beep through the currently selected output device"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              Test Tone
+            </button>
+            <button
+              onClick={async () => {
+                const devs = await audioEngine.enumerateOutputDevices(true);
+                useShowStore.setState({ audioDevices: devs });
+              }}
+              className="px-2.5 py-1.5 rounded bg-[#1b2234] hover:bg-[#242e45] text-slate-200 text-xs font-medium flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh Audio Devices
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -79,6 +93,17 @@ export const AudioMixerView: React.FC = () => {
                 </option>
               ))}
             </select>
+            {audioDeviceStatus && (
+              <div
+                className={`text-[10px] font-mono ${
+                  audioDeviceStatus.startsWith("Routing failed")
+                    ? "text-rose-400"
+                    : "text-emerald-400"
+                }`}
+              >
+                {audioDeviceStatus}
+              </div>
+            )}
           </label>
 
           <div className="bg-[#0b0e14] border border-[#202738] rounded p-2.5 flex items-center justify-between">

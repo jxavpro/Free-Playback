@@ -17,6 +17,9 @@ import {
   Radio,
   Volume2,
   VolumeX,
+  Undo2,
+  Redo2,
+  Eye,
 } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
 import { formatTimecode } from "../engine/MediaPool";
@@ -29,6 +32,11 @@ export const TopBar: React.FC = () => {
   const setActiveTab = useShowStore((s) => s.setActiveTab);
 
   const isPlaying = useShowStore((s) => s.isPlaying);
+  const playbackKilled = useShowStore((s) => s.playbackKilled);
+  const previewMode = useShowStore((s) => s.previewMode);
+  const previewColumnId = useShowStore((s) => s.previewColumnId);
+  const canUndo = useShowStore((s) => s.canUndo);
+  const canRedo = useShowStore((s) => s.canRedo);
   const cueElapsedSec = useShowStore((s) => s.cueElapsedSec);
   const activeVideoTime = useShowStore((s) => s.activeVideoTime);
   const timecodeMode = useShowStore((s) => s.timecodeMode);
@@ -82,7 +90,11 @@ export const TopBar: React.FC = () => {
       : "CUE TC";
 
   const togglePlay = useShowStore((s) => s.togglePlay);
-  const stopPlayback = useShowStore((s) => s.stopPlayback);
+  const killPlayback = useShowStore((s) => s.killPlayback);
+  const togglePreviewMode = useShowStore((s) => s.togglePreviewMode);
+  const takePreviewLive = useShowStore((s) => s.takePreviewLive);
+  const undo = useShowStore((s) => s.undo);
+  const redo = useShowStore((s) => s.redo);
   const goPrev = useShowStore((s) => s.goPrev);
   const goNext = useShowStore((s) => s.goNext);
   const setMasterOpacity = useShowStore((s) => s.setMasterOpacity);
@@ -174,6 +186,30 @@ export const TopBar: React.FC = () => {
           >
             <Save className="w-3.5 h-3.5" />
           </button>
+          <button
+            onClick={undo}
+            disabled={!canUndo}
+            className={`p-1.5 rounded transition shrink-0 ${
+              canUndo
+                ? "bg-[#1a2030] hover:bg-[#232b40] text-slate-200"
+                : "bg-[#121621] text-slate-600 cursor-not-allowed"
+            }`}
+            title="Undo (Ctrl+Z)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={redo}
+            disabled={!canRedo}
+            className={`p-1.5 rounded transition shrink-0 ${
+              canRedo
+                ? "bg-[#1a2030] hover:bg-[#232b40] text-slate-200"
+                : "bg-[#121621] text-slate-600 cursor-not-allowed"
+            }`}
+            title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
           {saveNotice && (
             <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold">
               {saveNotice}
@@ -237,8 +273,22 @@ export const TopBar: React.FC = () => {
         </button>
       </nav>
 
-      {/* Right: Transport, Timecode, Master & Output Live */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* Right: Transport, Preview Mode, Timecode, Master & Output Live */}
+      <div className="flex items-center gap-2 shrink-0">
+        {/* Preview Mode Toggle (Preview a column on Stage before Taking Live) */}
+        <button
+          onClick={togglePreviewMode}
+          className={`px-2 py-1.5 rounded text-[11px] font-bold flex items-center gap-1 border transition ${
+            previewMode
+              ? "bg-amber-500/20 border-amber-400 text-amber-200"
+              : "bg-[#0b0e14] border-[#232a3b] text-slate-400 hover:text-slate-200"
+          }`}
+          title="Preview Mode: click a column to preview on Stage without sending Live, then click TAKE (or press Enter/Space)"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          PVW
+        </button>
+
         {/* Transport Cluster */}
         <div className="flex items-center gap-1 bg-[#0b0e14] p-1 rounded border border-[#232a3b]">
           <button
@@ -260,20 +310,35 @@ export const TopBar: React.FC = () => {
             {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
           </button>
           <button
-            onClick={stopPlayback}
-            className="p-1.5 rounded hover:bg-[#1e2638] text-slate-300 transition"
-            title="Stop"
+            onClick={killPlayback}
+            className={`p-1.5 rounded transition ${
+              playbackKilled
+                ? "bg-rose-600 text-white shadow shadow-rose-500/40"
+                : "hover:bg-rose-500/20 text-slate-300 hover:text-rose-300"
+            }`}
+            title="Kill Playback & Clear Output (Esc)"
           >
             <Square className="w-3.5 h-3.5" />
           </button>
-          <button
-            onClick={goNext}
-            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#04150e] font-bold text-xs flex items-center gap-1 shadow shadow-emerald-500/25 transition active:scale-95"
-            title="Trigger Next Cue (Spacebar)"
-          >
-            GO
-            <SkipForward className="w-3.5 h-3.5" />
-          </button>
+          {previewColumnId ? (
+            <button
+              onClick={takePreviewLive}
+              className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-[#1a0f00] font-bold text-xs flex items-center gap-1 shadow shadow-amber-500/30 transition active:scale-95 animate-pulse"
+              title="Take Previewed Column Live (Enter / Space)"
+            >
+              TAKE
+              <Play className="w-3 h-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              onClick={goNext}
+              className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#04150e] font-bold text-xs flex items-center gap-1 shadow shadow-emerald-500/25 transition active:scale-95"
+              title="Trigger Next Cue (Spacebar)"
+            >
+              GO
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Timecode Display + Options Popover (Cue / Clip / Time of Day / Free Run + FPS) */}

@@ -100,6 +100,8 @@ export interface CueColumn {
   transitionDuration: number; // seconds
   autoFollow: boolean;
   autoFollowDelay: number; // seconds
+  /** Optional target column ID to jump to when auto-advancing (null/undefined = next column) */
+  autoFollowTargetId?: string | null;
   notes: string;
   // Map of layerId -> ClipItem
   clips: Record<string, ClipItem>;

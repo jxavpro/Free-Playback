@@ -715,10 +715,15 @@ fn render_all_native_outputs(
     if freeze {
         return;
     }
-    let blackout = show["blackout"].as_bool().unwrap_or(false);
-    let is_playing = clock
-        .map(|c| c.is_playing)
-        .unwrap_or_else(|| show["isPlaying"].as_bool().unwrap_or(true));
+    let playback_killed = show["playbackKilled"].as_bool().unwrap_or(false);
+    let blackout = show["blackout"].as_bool().unwrap_or(false) || playback_killed;
+    let is_playing = if playback_killed {
+        false
+    } else {
+        clock
+            .map(|c| c.is_playing)
+            .unwrap_or_else(|| show["isPlaying"].as_bool().unwrap_or(false))
+    };
     let is_scrubbing = clock
         .map(|c| c.is_scrubbing)
         .unwrap_or_else(|| show["isScrubbing"].as_bool().unwrap_or(false));

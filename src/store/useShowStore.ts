@@ -83,7 +83,7 @@ function createInitialShow(): {
   const layers: Layer[] = [
     {
       id: "layer-bg",
-      name: "Layer 1 • Main Stage",
+      name: "Layer 1",
       opacity: 1,
       muted: false,
       solo: false,
@@ -94,7 +94,7 @@ function createInitialShow(): {
     },
     {
       id: "layer-mid",
-      name: "Layer 2 • Graphics / PIP",
+      name: "Layer 2",
       opacity: 1,
       muted: false,
       solo: false,
@@ -105,7 +105,7 @@ function createInitialShow(): {
     },
     {
       id: "layer-fx",
-      name: "Layer 3 • Overlay / TC",
+      name: "Layer 3",
       opacity: 1,
       muted: false,
       solo: false,
@@ -126,6 +126,7 @@ function createInitialShow(): {
       transitionDuration: 0.6,
       autoFollow: false,
       autoFollowDelay: 0,
+      autoFollowTargetId: null,
       notes: "",
       clips: {},
     },
@@ -134,7 +135,7 @@ function createInitialShow(): {
   const outputs: OutputConfig[] = [
     {
       id: "main-stage",
-      name: "Output 1 • Main Stage",
+      name: "Output 1",
       monitorIndex: 1,
       enabled: false,
       fullscreen: true,
@@ -165,6 +166,15 @@ export interface SelectionTarget {
   outputId?: string;
 }
 
+interface UndoSnapshot {
+  showName: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  layers: Layer[];
+  columns: CueColumn[];
+  outputs: OutputConfig[];
+}
+
 interface ShowStore {
   showName: string;
   canvasWidth: number;
@@ -175,10 +185,27 @@ interface ShowStore {
   activeColumnId: string;
   previousColumnId: string | null;
   transitionStartedAt: number;
+  /** Incremented every time a column is triggered/restarted so all videos rewind to their inPoint */
+  columnTriggerSeq: number;
   selection: SelectionTarget | null;
+
+  // Preview Mode (Preview a column on Stage before sending Live to Outputs)
+  previewMode: boolean;
+  previewColumnId: string | null;
+  togglePreviewMode: () => void;
+  setPreviewColumn: (columnId: string | null) => void;
+  takePreviewLive: () => void;
+
+  // Undo / Redo History
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void;
+  redo: () => void;
 
   // Transport & Master
   isPlaying: boolean;
+  /** True after Esc / Kill Playback: blanks outputs and prevents anything from auto-starting */
+  playbackKilled: boolean;
   cueStartTimeMs: number;
   cueElapsedSec: number;
   activeVideoTime: number;
@@ -219,6 +246,7 @@ interface ShowStore {
   deckLinkStatus: DeckLinkStatus | null;
   deckLinkConfig: DeckLinkConfig;
   deckLinkError: string | null;
+  audioDeviceStatus: string | null;
 
   // Actions
   setActiveTab: (tab: WorkspaceTab) => void;
@@ -242,6 +270,7 @@ interface ShowStore {
   goPrev: () => void;
   togglePlay: () => void;
   stopPlayback: () => void;
+  killPlayback: () => void;
   setMasterOpacity: (val: number) => void;
   toggleBlackout: () => void;
   toggleFreeze: () => void;
@@ -364,6 +393,36 @@ const outputChannel =
 let lastScrubSyncMs = 0;
 let scrubSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Undo / Redo snapshot stacks (max 50 entries, coalesces rapid slider drags)
+const MAX_UNDO = 50;
+let undoPast: UndoSnapshot[] = [];
+let undoFuture: UndoSnapshot[] = [];
+let lastUndoPushMs = 0;
+
+function takeSnapshot(s: ShowStore): UndoSnapshot {
+  return {
+    showName: s.showName,
+    canvasWidth: s.canvasWidth,
+    canvasHeight: s.canvasHeight,
+    layers: structuredClone(s.layers),
+    columns: structuredClone(s.columns),
+    outputs: structuredClone(s.outputs),
+  };
+}
+
+function recordUndo(s: ShowStore, coalesce = false): { canUndo: boolean; canRedo: boolean } {
+  const now = Date.now();
+  if (coalesce && undoPast.length > 0 && now - lastUndoPushMs < 450) {
+    lastUndoPushMs = now;
+    return { canUndo: undoPast.length > 0, canRedo: undoFuture.length > 0 };
+  }
+  lastUndoPushMs = now;
+  undoPast.push(takeSnapshot(s));
+  if (undoPast.length > MAX_UNDO) undoPast.shift();
+  undoFuture = [];
+  return { canUndo: true, canRedo: false };
+}
+
 export const useShowStore = create<ShowStore>((set, get) => ({
   showName: "Untitled Live Show",
   canvasWidth: 1920,
@@ -374,14 +433,21 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   activeColumnId: initial.columns[0].id, // Start with a clean empty canvas
   previousColumnId: null,
   transitionStartedAt: 0,
+  columnTriggerSeq: 0,
   selection: {
     type: "column",
     columnId: initial.columns[0].id,
   },
 
+  previewMode: false,
+  previewColumnId: null,
+  canUndo: false,
+  canRedo: false,
+
   copiedTransform: null,
   copiedClip: null,
   isPlaying: false,
+  playbackKilled: false,
   timecodeMode: "cue",
   timecodeFps: 30,
   freerunRunning: false,
@@ -434,6 +500,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     audioChannels: 2,
   },
   deckLinkError: null,
+  audioDeviceStatus: null,
 
   masterVolume: 1.0,
   masterMuted: false,
@@ -448,7 +515,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     const layers: Layer[] = [
       {
         id: "layer-bg",
-        name: "Layer 1 • Main Stage",
+        name: "Layer 1",
         opacity: 1,
         muted: false,
         solo: false,
@@ -459,22 +526,22 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       },
       {
         id: "layer-mid",
-        name: "Layer 2 • Graphics / PIP",
+        name: "Layer 2",
         opacity: 1,
         muted: false,
         solo: false,
-        blendMode: "screen",
+        blendMode: "normal",
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
         locked: false,
         color: "#a855f7",
       },
       {
         id: "layer-fx",
-        name: "Layer 3 • Overlay / TC",
-        opacity: 0.85,
+        name: "Layer 3",
+        opacity: 1,
         muted: false,
         solo: false,
-        blendMode: "add",
+        blendMode: "normal",
         cornerPin: structuredClone(DEFAULT_CORNER_PIN),
         locked: false,
         color: "#10b981",
@@ -490,10 +557,13 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         transitionDuration: 0.6,
         autoFollow: false,
         autoFollowDelay: 0,
+        autoFollowTargetId: null,
         notes: "",
         clips: {},
       },
     ];
+    undoPast = [];
+    undoFuture = [];
     set({
       showName: "New Live Show",
       canvasWidth: 1920,
@@ -502,7 +572,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       columns,
       activeColumnId: colId,
       previousColumnId: null,
+      previewColumnId: null,
       selection: { type: "column", columnId: colId },
+      isPlaying: false,
+      playbackKilled: false,
+      canUndo: false,
+      canRedo: false,
       cueStartTimeMs: Date.now(),
       cueElapsedSec: 0,
       activeVideoTime: 0,
@@ -531,7 +606,10 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         activeColumnId: "col-test-pattern",
         previousColumnId: state.activeColumnId !== "col-test-pattern" ? state.activeColumnId : state.previousColumnId,
         transitionStartedAt: performance.now(),
+        columnTriggerSeq: state.columnTriggerSeq + 1,
         isPlaying: true,
+        playbackKilled: false,
+        previewColumnId: null,
         cueStartTimeMs: Date.now(),
         cueElapsedSec: 0,
         blackout: false,
@@ -547,6 +625,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         transitionDuration: 0.2,
         autoFollow: false,
         autoFollowDelay: 0,
+        autoFollowTargetId: null,
         notes: "Generated from Outputs & I/O Test Pattern tool",
         clips: { [targetLayerId]: clip },
       };
@@ -555,7 +634,10 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         activeColumnId: newCol.id,
         previousColumnId: state.activeColumnId,
         transitionStartedAt: performance.now(),
+        columnTriggerSeq: state.columnTriggerSeq + 1,
         isPlaying: true,
+        playbackKilled: false,
+        previewColumnId: null,
         cueStartTimeMs: Date.now(),
         cueElapsedSec: 0,
         blackout: false,
@@ -567,11 +649,73 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   setCanvasResolution: (width, height) => {
     const w = Math.max(256, Math.min(8192, Math.round(width)));
     const h = Math.max(256, Math.min(8192, Math.round(height)));
-    set({ canvasWidth: w, canvasHeight: h });
+    const hist = recordUndo(get());
+    set({ canvasWidth: w, canvasHeight: h, ...hist });
     get().syncOutputsNow();
   },
   setSelection: (selection) => set({ selection }),
   setStagePreviewMode: (stagePreviewMode) => set({ stagePreviewMode }),
+
+  togglePreviewMode: () =>
+    set((s) => ({
+      previewMode: !s.previewMode,
+      previewColumnId: !s.previewMode ? s.previewColumnId : null,
+    })),
+  setPreviewColumn: (columnId) =>
+    set({
+      previewColumnId: columnId,
+      selection: columnId ? { type: "column", columnId } : get().selection,
+    }),
+  takePreviewLive: () => {
+    const { previewColumnId, triggerColumn } = get();
+    if (previewColumnId) {
+      triggerColumn(previewColumnId);
+    }
+  },
+
+  undo: () => {
+    if (undoPast.length === 0) return;
+    const current = takeSnapshot(get());
+    const prev = undoPast.pop()!;
+    undoFuture.push(current);
+    if (undoFuture.length > MAX_UNDO) undoFuture.shift();
+    set((s) => ({
+      showName: prev.showName,
+      canvasWidth: prev.canvasWidth,
+      canvasHeight: prev.canvasHeight,
+      layers: prev.layers,
+      columns: prev.columns,
+      outputs: prev.outputs,
+      activeColumnId: prev.columns.some((c) => c.id === s.activeColumnId)
+        ? s.activeColumnId
+        : prev.columns[0]?.id || "",
+      canUndo: undoPast.length > 0,
+      canRedo: undoFuture.length > 0,
+    }));
+    get().syncOutputsNow();
+  },
+
+  redo: () => {
+    if (undoFuture.length === 0) return;
+    const current = takeSnapshot(get());
+    const next = undoFuture.pop()!;
+    undoPast.push(current);
+    if (undoPast.length > MAX_UNDO) undoPast.shift();
+    set((s) => ({
+      showName: next.showName,
+      canvasWidth: next.canvasWidth,
+      canvasHeight: next.canvasHeight,
+      layers: next.layers,
+      columns: next.columns,
+      outputs: next.outputs,
+      activeColumnId: next.columns.some((c) => c.id === s.activeColumnId)
+        ? s.activeColumnId
+        : next.columns[0]?.id || "",
+      canUndo: undoPast.length > 0,
+      canRedo: undoFuture.length > 0,
+    }));
+    get().syncOutputsNow();
+  },
 
   setTimecodeMode: (timecodeMode) => set({ timecodeMode }),
   setTimecodeFps: (timecodeFps) => set({ timecodeFps }),
@@ -586,13 +730,20 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     const state = get();
     const exists = state.columns.some((c) => c.id === columnId);
     if (!exists) return;
+    const isRestart = state.activeColumnId === columnId;
     set({
-      previousColumnId: state.activeColumnId !== columnId ? state.activeColumnId : state.previousColumnId,
+      previousColumnId: isRestart ? null : state.activeColumnId,
       activeColumnId: columnId,
+      previewColumnId: null,
       transitionStartedAt: performance.now(),
+      columnTriggerSeq: state.columnTriggerSeq + 1,
       isPlaying: true,
+      playbackKilled: false,
       cueStartTimeMs: Date.now(),
       cueElapsedSec: 0,
+      activeVideoTime: 0,
+      seekRequest: { seq: (state.seekRequest?.seq ?? 0) + 1, timeSec: 0 },
+      masterClock: null,
     });
     get().syncOutputsNow();
   },
@@ -614,12 +765,37 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
 
   togglePlay: () => {
-    set((s) => ({ isPlaying: !s.isPlaying }));
+    set((s) => {
+      const nextPlaying = !s.isPlaying;
+      return {
+        isPlaying: nextPlaying,
+        playbackKilled: nextPlaying ? false : s.playbackKilled,
+      };
+    });
     get().syncOutputsNow();
   },
 
   stopPlayback: () => {
-    set({ isPlaying: false, cueElapsedSec: 0 });
+    set((s) => ({
+      isPlaying: false,
+      cueElapsedSec: 0,
+      activeVideoTime: 0,
+      seekRequest: { seq: (s.seekRequest?.seq ?? 0) + 1, timeSec: 0 },
+      masterClock: null,
+    }));
+    get().syncOutputsNow();
+  },
+
+  killPlayback: () => {
+    set((s) => ({
+      isPlaying: false,
+      playbackKilled: true,
+      cueElapsedSec: 0,
+      activeVideoTime: 0,
+      seekRequest: { seq: (s.seekRequest?.seq ?? 0) + 1, timeSec: 0 },
+      masterClock: null,
+      previewColumnId: null,
+    }));
     get().syncOutputsNow();
   },
 
@@ -713,6 +889,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   addLayer: () => {
     const palette = ["#06b6d4", "#a855f7", "#10b981", "#f59e0b", "#f43f5e", "#3b82f6"];
     set((s) => {
+      const hist = recordUndo(s);
       const idx = s.layers.length + 1;
       const newLayer: Layer = {
         id: uid("layer"),
@@ -725,7 +902,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         locked: false,
         color: palette[(idx - 1) % palette.length],
       };
-      return { layers: [...s.layers, newLayer] };
+      return { ...hist, layers: [...s.layers, newLayer] };
     });
     get().syncOutputsNow();
   },
@@ -733,7 +910,9 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   removeLayer: (layerId) => {
     set((s) => {
       if (s.layers.length <= 1) return s;
+      const hist = recordUndo(s);
       return {
+        ...hist,
         layers: s.layers.filter((l) => l.id !== layerId),
         columns: s.columns.map((c) => {
           const nextClips = { ...c.clips };
@@ -747,6 +926,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   updateLayer: (layerId, patch) => {
     set((s) => ({
+      ...recordUndo(s, true),
       layers: s.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l)),
     }));
     get().syncOutputsNow();
@@ -759,6 +939,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   addColumn: (name) => {
     const palette = ["#0ea5e9", "#8b5cf6", "#ec4899", "#10b981", "#f59e0b", "#6366f1"];
     set((s) => {
+      const hist = recordUndo(s);
       const num = s.columns.length + 1;
       const newCol: CueColumn = {
         id: uid("col"),
@@ -769,10 +950,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         transitionDuration: 0.8,
         autoFollow: false,
         autoFollowDelay: 0,
+        autoFollowTargetId: null,
         notes: "",
         clips: {},
       };
-      return { columns: [...s.columns, newCol] };
+      return { ...hist, columns: [...s.columns, newCol] };
     });
     get().syncOutputsNow();
   },
@@ -781,6 +963,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     set((s) => {
       const src = s.columns.find((c) => c.id === columnId);
       if (!src) return s;
+      const hist = recordUndo(s);
       const copyClips: Record<string, ClipItem> = {};
       for (const [lid, clip] of Object.entries(src.clips)) {
         copyClips[lid] = { ...structuredClone(clip), id: uid("clip") };
@@ -795,6 +978,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       };
       nextCols.splice(idx + 1, 0, dup);
       return {
+        ...hist,
         columns: nextCols.map((c, i) => ({ ...c, number: String(i + 1).padStart(2, "0") })),
       };
     });
@@ -804,10 +988,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   removeColumn: (columnId) => {
     set((s) => {
       if (s.columns.length <= 1) return s;
+      const hist = recordUndo(s);
       const remaining = s.columns
         .filter((c) => c.id !== columnId)
         .map((c, i) => ({ ...c, number: String(i + 1).padStart(2, "0") }));
       return {
+        ...hist,
         columns: remaining,
         activeColumnId:
           s.activeColumnId === columnId ? remaining[0].id : s.activeColumnId,
@@ -818,6 +1004,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   updateColumn: (columnId, patch) => {
     set((s) => ({
+      ...recordUndo(s, true),
       columns: s.columns.map((c) => (c.id === columnId ? { ...c, ...patch } : c)),
     }));
     get().syncOutputsNow();
@@ -829,10 +1016,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       const fromIdx = s.columns.findIndex((c) => c.id === fromId);
       const toIdx = s.columns.findIndex((c) => c.id === toId);
       if (fromIdx === -1 || toIdx === -1) return s;
+      const hist = recordUndo(s);
       const next = [...s.columns];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
       return {
+        ...hist,
         columns: next.map((c, idx) => ({
           ...c,
           number: String(idx + 1).padStart(2, "0"),
@@ -844,6 +1033,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   setClip: (columnId, layerId, clip) => {
     set((s) => ({
+      ...recordUndo(s),
       columns: s.columns.map((c) => {
         if (c.id !== columnId) return c;
         const nextClips = { ...c.clips };
@@ -860,6 +1050,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
 
   updateClip: (columnId, layerId, patch) => {
     set((s) => ({
+      ...recordUndo(s, true),
       columns: s.columns.map((c) => {
         if (c.id !== columnId) return c;
         const existing = c.clips[layerId];
@@ -902,6 +1093,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       id: copyOnly ? uid("clip") : srcClip.id,
     };
     set((s) => ({
+      ...recordUndo(s),
       columns: s.columns.map((c) => {
         let nextClips = c.clips;
         if (!copyOnly && c.id === fromColId) {
@@ -1237,8 +1429,11 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
 
   selectAudioDevice: async (deviceId) => {
-    set({ selectedAudioDeviceId: deviceId });
-    await audioEngine.setOutputDevice(deviceId);
+    set({ selectedAudioDeviceId: deviceId, audioDeviceStatus: "Switching output..." });
+    const res = await audioEngine.setOutputDevice(deviceId);
+    set({
+      audioDeviceStatus: res.ok ? `Routed: ${res.detail}` : `Routing failed: ${res.detail}`,
+    });
   },
 
   updateLayerAudio: (layerId, patch) => {
@@ -1537,6 +1732,8 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         return { ...col, clips: nextClips };
       })
     );
+    undoPast = [];
+    undoFuture = [];
     set({
       showName: data.name || "Imported Show",
       canvasWidth: data.canvasWidth || 1920,
@@ -1546,6 +1743,13 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       outputs: Array.isArray(data.outputs) && data.outputs.length > 0 ? data.outputs : initial.outputs,
       activeColumnId: hydratedColumns[0]?.id || "",
       previousColumnId: null,
+      previewColumnId: null,
+      isPlaying: false,
+      playbackKilled: false,
+      canUndo: false,
+      canRedo: false,
+      cueElapsedSec: 0,
+      activeVideoTime: 0,
     });
     get().syncOutputsNow();
   },
@@ -1559,7 +1763,9 @@ export const useShowStore = create<ShowStore>((set, get) => ({
       columns: s.columns,
       activeColumnId: s.activeColumnId,
       previousColumnId: s.previousColumnId,
+      columnTriggerSeq: s.columnTriggerSeq,
       isPlaying: s.isPlaying,
+      playbackKilled: s.playbackKilled,
       masterOpacity: s.masterOpacity,
       blackout: s.blackout,
       freeze: s.freeze,

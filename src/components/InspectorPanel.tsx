@@ -669,7 +669,70 @@ export const InspectorPanel: React.FC = () => {
               />
             </label>
 
-            <label className="block space-y-1">
+            {/* Auto-Advance to Next / Specific Cue # */}
+            <div className="space-y-2 pt-2 border-t border-[#1f2636]">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                  Auto-Advance When Finished
+                </span>
+                <input
+                  type="checkbox"
+                  checked={!!selectedCol.autoFollow}
+                  onChange={(e) =>
+                    updateColumn(selectedCol.id, { autoFollow: e.target.checked })
+                  }
+                  className="accent-amber-400 w-3.5 h-3.5 cursor-pointer"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[10px] text-slate-400">Advance to Cue #</span>
+                <select
+                  value={selectedCol.autoFollowTargetId ?? ""}
+                  onChange={(e) =>
+                    updateColumn(selectedCol.id, {
+                      autoFollowTargetId: e.target.value || null,
+                      autoFollow: e.target.value ? true : selectedCol.autoFollow,
+                    })
+                  }
+                  className="w-full bg-[#0b0e14] border border-[#263046] rounded px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-400"
+                >
+                  <option value="">Next Column (Sequential)</option>
+                  {columns.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Cue {c.number} • {c.name}
+                      {c.id === selectedCol.id ? " (Loop Self)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {selectedCol.autoFollow && (
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>Follow Delay</span>
+                    <span className="font-mono text-slate-200">
+                      {(selectedCol.autoFollowDelay ?? 0).toFixed(1)}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={selectedCol.autoFollowDelay ?? 0}
+                    onChange={(e) =>
+                      updateColumn(selectedCol.id, {
+                        autoFollowDelay: parseFloat(e.target.value),
+                      })
+                    }
+                    className="pro-fader w-full"
+                  />
+                </label>
+              )}
+            </div>
+
+            <label className="block space-y-1 pt-2 border-t border-[#1f2636]">
               <span className="text-[10px] text-slate-400">Operator Notes</span>
               <textarea
                 rows={3}

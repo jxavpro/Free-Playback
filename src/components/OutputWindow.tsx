@@ -25,7 +25,9 @@ interface SyncPayload {
   columns: CueColumn[];
   activeColumnId: string;
   previousColumnId: string | null;
+  columnTriggerSeq?: number;
   isPlaying: boolean;
+  playbackKilled?: boolean;
   masterOpacity: number;
   blackout: boolean;
   freeze: boolean;
@@ -131,6 +133,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
     let lastTime = performance.now();
     let clockSec = 0;
     let lastSeekSeq = 0;
+    let lastTriggerSeq = 0;
 
     const renderLoop = (now: number) => {
       rafId = requestAnimationFrame(renderLoop);
@@ -141,13 +144,26 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
       const s = stateRef.current;
       if (!s) return;
       if (s.freeze) return;
-      if (s.isPlaying) clockSec += dt;
+      const killed = !!s.playbackKilled;
+      const effectivePlaying = s.isPlaying && !killed;
+      if (effectivePlaying) clockSec += dt;
 
       const outputCfg = s.outputs.find((o) => o.id === outputId);
       const currCol = s.columns.find((c) => c.id === s.activeColumnId);
       const prevCol = s.previousColumnId
         ? s.columns.find((c) => c.id === s.previousColumnId)
         : undefined;
+
+      // Rewind all videos in column to their inPoint whenever column is triggered/restarted
+      if (s.columnTriggerSeq && s.columnTriggerSeq !== lastTriggerSeq && currCol) {
+        lastTriggerSeq = s.columnTriggerSeq;
+        for (const layer of s.layers) {
+          const clip = currCol.clips[layer.id];
+          if (clip && clip.kind === "video") {
+            pool.seekClip(clip, Math.max(0, clip.inPoint || 0));
+          }
+        }
+      }
 
       // Sync video timeline scrub position from console
       pool.setScrubbing(!!s.isScrubbing);
@@ -162,7 +178,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
       }
 
       // Drift-lock output video to the console master clock (console owns audio)
-      if (s.isPlaying && !s.isScrubbing && s.masterClock && currCol) {
+      if (effectivePlaying && !s.isScrubbing && s.masterClock && currCol) {
         const mc = s.masterClock;
         const ageSec = (Date.now() - mc.wallMs) / 1000;
         if (ageSec >= 0 && ageSec < 5) {
@@ -189,7 +205,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
       const renderLayers: RenderLayerInput[] = [];
 
       const collect = (col: CueColumn | undefined, mult: number) => {
-        if (!col || mult <= 0.001) return;
+        if (!col || mult <= 0.001 || killed) return;
         for (const layer of s.layers) {
           if (layer.muted) continue;
           if (hasSolo && !layer.solo) continue;
@@ -202,7 +218,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
             if (clip.kind === "video" && clip.src) {
               activeKeys.add(`${clip.id}::${clip.src}`);
             }
-            src = pool.getSourceElement(clip, clockSec, s.isPlaying, tc, layer.id);
+            src = pool.getSourceElement(clip, clockSec, effectivePlaying, tc, layer.id);
             if (!src) continue;
           }
 
@@ -254,7 +270,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
         layers: renderLayers,
         timeSec: clockSec,
         masterOpacity: s.masterOpacity * (outputCfg?.brightness ?? 1),
-        blackout: s.blackout,
+        blackout: s.blackout || killed,
         outputMode: outputCfg?.outputMode ?? "standard",
         lumaKeyThreshold: outputCfg?.lumaKeyThreshold ?? 0,
         outputCornerPin: outputCfg?.cornerPin,

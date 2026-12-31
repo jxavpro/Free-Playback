@@ -231,23 +231,38 @@ export class MediaPool {
 
     const seekBusy = video.seeking || this.pendingSeeks.has(video);
 
-    // Enforce In/Out trim points (skip while scrubbing so the operator can preview freely)
+    // Enforce In/Out trim points & Loop Modes (skip while scrubbing so the operator can preview freely)
     const inPt = Math.max(0, clip.inPoint || 0);
-    const outPt = clip.outPoint > inPt ? clip.outPoint : video.duration || 0;
-    if (!this.scrubbing && !seekBusy && Number.isFinite(video.duration) && video.duration > 0) {
+    const hasDur = Number.isFinite(video.duration) && video.duration > 0;
+    const outPt = hasDur
+      ? clip.outPoint > inPt
+        ? Math.min(video.duration, clip.outPoint)
+        : video.duration
+      : 0;
+
+    let finishedOnce = false;
+    if (!this.scrubbing && !seekBusy && hasDur) {
       if (video.currentTime < inPt - 0.05) {
         this.requestSeek(video, inPt);
-      } else if (outPt > inPt && video.currentTime >= outPt) {
+      } else if (outPt > inPt && (video.ended || video.currentTime >= outPt - 0.04)) {
         if (clip.loopMode === "loop") {
           this.requestSeek(video, inPt);
-        } else if (!video.paused) {
-          video.pause();
+        } else {
+          // playOncePause, playOnceClear, or autoFollow: stop at end and do NOT restart
+          finishedOnce = true;
+          if (!video.paused) {
+            video.pause();
+          }
+          if (clip.loopMode === "playOncePause" && video.ended && outPt > inPt + 0.05) {
+            // Keep the last visible frame parked cleanly (avoid black ended frame in some codecs)
+            this.requestSeek(video, Math.max(inPt, outPt - 0.04));
+          }
         }
       }
     }
 
-    const wantPlay = isPlaying && !this.scrubbing;
-    if (wantPlay && video.paused && !seekBusy && video.readyState >= 3) {
+    const wantPlay = isPlaying && !this.scrubbing && !finishedOnce;
+    if (wantPlay && video.paused && !seekBusy && video.readyState >= 2) {
       video.play().catch(() => {
         if (video) {
           video.muted = true;
@@ -256,8 +271,13 @@ export class MediaPool {
       });
     } else if ((!wantPlay || seekBusy) && !video.paused && this.scrubbing) {
       video.pause();
-    } else if (!isPlaying && !video.paused) {
+    } else if (!wantPlay && !video.paused) {
       video.pause();
+    }
+
+    // Play Once & Clear: hide layer cleanly once clip reaches its out point
+    if (finishedOnce && clip.loopMode === "playOnceClear") {
+      return null;
     }
 
     return video.readyState >= 2 ? video : null;

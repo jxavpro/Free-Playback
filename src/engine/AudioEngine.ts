@@ -221,38 +221,147 @@ export class AudioEngine {
     this.applyChannelMatrix(bus, cfg.channelMode);
   }
 
-  async setOutputDevice(deviceId: string): Promise<boolean> {
+  private sinkAudioEl: HTMLAudioElement | null = null;
+  private sinkStreamDest: MediaStreamAudioDestinationNode | null = null;
+  private routedViaAudioEl = false;
+
+  async setOutputDevice(deviceId: string): Promise<{ ok: boolean; detail: string }> {
     this.currentSinkId = deviceId;
     const ctx = this.ensureContext() as (AudioContext & {
       setSinkId?: (id: string) => Promise<void>;
     }) | null;
-    if (ctx && typeof ctx.setSinkId === "function") {
+    if (!ctx || !this.masterGain) {
+      return { ok: false, detail: "AudioContext unavailable" };
+    }
+    try {
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+    } catch {
+      // ignore resume error before user gesture
+    }
+
+    const targetId = deviceId === "default" ? "" : deviceId;
+
+    // Path 1: Native AudioContext.setSinkId (Chromium / Edge WebView2 110+)
+    if (typeof ctx.setSinkId === "function") {
       try {
-        await ctx.setSinkId(deviceId === "default" ? "" : deviceId);
-        return true;
-      } catch {
-        return false;
+        if (this.routedViaAudioEl && this.sinkStreamDest) {
+          try {
+            this.masterGain.disconnect(this.sinkStreamDest);
+          } catch {
+            /* ignore */
+          }
+          this.masterGain.connect(ctx.destination);
+          this.routedViaAudioEl = false;
+        }
+        await ctx.setSinkId(targetId);
+        return {
+          ok: true,
+          detail: targetId === "" ? "System Default (AudioContext)" : "Active (AudioContext)",
+        };
+      } catch (err) {
+        console.warn("[AudioEngine] AudioContext.setSinkId failed, trying HTMLAudioElement fallback:", err);
       }
     }
-    return false;
+
+    // Path 2: Fallback via MediaStreamAudioDestinationNode -> <audio>.setSinkId()
+    try {
+      if (!this.sinkStreamDest) {
+        this.sinkStreamDest = ctx.createMediaStreamDestination();
+      }
+      if (!this.sinkAudioEl) {
+        this.sinkAudioEl = document.createElement("audio");
+        this.sinkAudioEl.autoplay = true;
+        this.sinkAudioEl.srcObject = this.sinkStreamDest.stream;
+      }
+      const el = this.sinkAudioEl as HTMLAudioElement & {
+        setSinkId?: (id: string) => Promise<void>;
+      };
+      if (typeof el.setSinkId !== "function") {
+        return { ok: false, detail: "setSinkId not supported by this WebView runtime" };
+      }
+      if (!this.routedViaAudioEl) {
+        try {
+          this.masterGain.disconnect(ctx.destination);
+        } catch {
+          /* ignore */
+        }
+        this.masterGain.connect(this.sinkStreamDest);
+        this.routedViaAudioEl = true;
+      }
+      await el.setSinkId(targetId);
+      await el.play().catch(() => {});
+      return {
+        ok: true,
+        detail: targetId === "" ? "System Default (Stream)" : "Active (Stream Sink)",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Play a short 440Hz/880Hz test tone through Master Program Bus to verify output routing */
+  playTestTone() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(1000, ctx.currentTime);
+    env.gain.setValueAtTime(0.001, ctx.currentTime);
+    env.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + 0.02);
+    env.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    osc.connect(env);
+    env.connect(this.masterGain);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.48);
   }
 
   getCurrentSinkId(): string {
     return this.currentSinkId;
   }
 
-  async enumerateOutputDevices(): Promise<AudioOutputDevice[]> {
+  async enumerateOutputDevices(requestPermission = false): Promise<AudioOutputDevice[]> {
     if (!navigator.mediaDevices?.enumerateDevices) {
       return [{ deviceId: "default", label: "System Default Audio Output" }];
     }
     try {
-      const all = await navigator.mediaDevices.enumerateDevices();
-      const outs = all
-        .filter((d) => d.kind === "audiooutput")
-        .map((d, idx) => ({
-          deviceId: d.deviceId || `out-${idx}`,
-          label: d.label || (idx === 0 ? "System Default Audio Output" : `Audio Output ${idx + 1}`),
-        }));
+      let all = await navigator.mediaDevices.enumerateDevices();
+      let rawOuts = all.filter((d) => d.kind === "audiooutput");
+
+      // Chromium/WebView2 hides real device labels & IDs until media permission is granted once
+      const hasLabels = rawOuts.some((d) => d.label && d.label.trim().length > 0);
+      if (requestPermission && !hasLabels && navigator.mediaDevices.getUserMedia) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream.getTracks().forEach((t) => t.stop());
+          all = await navigator.mediaDevices.enumerateDevices();
+          rawOuts = all.filter((d) => d.kind === "audiooutput");
+        } catch {
+          // Permission denied or no mic — proceed with available devices
+        }
+      }
+
+      const seen = new Set<string>();
+      const outs: AudioOutputDevice[] = [];
+      for (let idx = 0; idx < rawOuts.length; idx++) {
+        const d = rawOuts[idx];
+        const id = d.deviceId || "default";
+        if (seen.has(id)) continue;
+        seen.add(id);
+        outs.push({
+          deviceId: id,
+          label:
+            d.label ||
+            (id === "default"
+              ? "System Default Audio Output"
+              : `Audio Output ${outs.length + 1}`),
+        });
+      }
       if (outs.length === 0) {
         return [{ deviceId: "default", label: "System Default Audio Output" }];
       }

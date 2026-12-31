@@ -65,10 +65,14 @@ export const DashboardGrid: React.FC = () => {
   const columns = useShowStore((s) => s.columns);
   const outputs = useShowStore((s) => s.outputs);
   const activeColumnId = useShowStore((s) => s.activeColumnId);
+  const previewMode = useShowStore((s) => s.previewMode);
+  const previewColumnId = useShowStore((s) => s.previewColumnId);
+  const playbackKilled = useShowStore((s) => s.playbackKilled);
   const selection = useShowStore((s) => s.selection);
   const copiedClip = useShowStore((s) => s.copiedClip);
 
   const triggerColumn = useShowStore((s) => s.triggerColumn);
+  const setPreviewColumn = useShowStore((s) => s.setPreviewColumn);
   const setSelection = useShowStore((s) => s.setSelection);
   const addLayer = useShowStore((s) => s.addLayer);
   const removeLayer = useShowStore((s) => s.removeLayer);
@@ -378,6 +382,7 @@ export const DashboardGrid: React.FC = () => {
               {/* Column Headers (Pointer-Draggable to Reorder • Right-Click for Color) */}
               {columns.map((col) => {
                 const isActive = col.id === activeColumnId;
+                const isPreviewed = col.id === previewColumnId;
                 const isSelected =
                   selection?.type === "column" && selection.columnId === col.id;
                 const isDragging = draggingColId === col.id;
@@ -413,7 +418,9 @@ export const DashboardGrid: React.FC = () => {
                     } ${
                       isDragOver ? "ring-2 ring-inset ring-cyan-400 bg-cyan-500/20" : ""
                     } ${
-                      isActive
+                      isPreviewed
+                        ? "bg-amber-500/15 ring-1 ring-inset ring-amber-400/70"
+                        : isActive && !playbackKilled
                         ? "bg-emerald-500/15"
                         : isSelected
                         ? "bg-[#1a2233]"
@@ -422,7 +429,13 @@ export const DashboardGrid: React.FC = () => {
                   >
                     <div
                       className="h-1.5 w-full"
-                      style={{ backgroundColor: isActive ? "#10b981" : col.color }}
+                      style={{
+                        backgroundColor: isPreviewed
+                          ? "#f59e0b"
+                          : isActive && !playbackKilled
+                          ? "#10b981"
+                          : col.color,
+                      }}
                     />
                     <div className="p-2 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-1">
@@ -435,15 +448,29 @@ export const DashboardGrid: React.FC = () => {
                         <button
                           onClick={() => {
                             if (suppressNextClickRef.current) return;
+                            if (previewMode) {
+                              setPreviewColumn(col.id);
+                            } else {
+                              triggerColumn(col.id);
+                              setSelection({ type: "column", columnId: col.id });
+                            }
+                          }}
+                          onDoubleClick={() => {
                             triggerColumn(col.id);
                             setSelection({ type: "column", columnId: col.id });
                           }}
                           className="flex items-center gap-1.5 text-left min-w-0 group flex-1"
-                          title="Click to Trigger Live • Drag left/right to reorder • Right-click for color"
+                          title={
+                            previewMode
+                              ? "Click to Preview on Stage • Double-click to Take Live"
+                              : "Click to Trigger Live (restarts videos from beginning) • Drag left/right to reorder"
+                          }
                         >
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 ${
-                              isActive
+                              isPreviewed
+                                ? "bg-amber-400 text-black"
+                                : isActive && !playbackKilled
                                 ? "bg-emerald-500 text-[#03140c]"
                                 : "bg-[#1f2738] text-slate-300 group-hover:bg-cyan-500 group-hover:text-black"
                             }`}
@@ -467,8 +494,8 @@ export const DashboardGrid: React.FC = () => {
                             }`}
                             title={
                               col.autoFollow
-                                ? "Auto-Advance ON: advances to next column when clip ends (click to disable)"
-                                : "Enable Auto-Advance to next column when clip finishes"
+                                ? "Auto-Advance ON (click to disable)"
+                                : "Enable Auto-Advance when clip finishes"
                             }
                           >
                             <FastForward className="w-2.5 h-2.5" />
@@ -488,12 +515,14 @@ export const DashboardGrid: React.FC = () => {
                         <span className="uppercase truncate">
                           {col.transition} {col.transitionDuration.toFixed(1)}s
                         </span>
-                        {isActive && (
+                        {isPreviewed ? (
+                          <span className="text-amber-300 font-bold shrink-0">PVW</span>
+                        ) : isActive && !playbackKilled ? (
                           <span className="text-emerald-400 font-bold flex items-center gap-0.5 shrink-0">
                             <Play className="w-2.5 h-2.5 fill-emerald-400" />
                             LIVE
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
