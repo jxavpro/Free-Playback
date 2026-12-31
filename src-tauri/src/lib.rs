@@ -66,6 +66,7 @@ pub fn run() {
             gpu_engine::get_native_gpu_info,
             gpu_engine::list_native_audio_devices,
             gpu_engine::update_native_gpu_state,
+            gpu_engine::sync_native_clock,
             gpu_engine::open_native_output,
             gpu_engine::close_native_output,
             gpu_engine::close_all_native_outputs,

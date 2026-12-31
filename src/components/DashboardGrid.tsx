@@ -11,6 +11,7 @@ import {
   Play,
   VolumeX,
   Layers,
+  GripVertical,
 } from "lucide-react";
 import { useShowStore } from "../store/useShowStore";
 import { openMediaFileDialog } from "../lib/tauriBridge";
@@ -41,6 +42,7 @@ export const DashboardGrid: React.FC = () => {
   const addColumn = useShowStore((s) => s.addColumn);
   const duplicateColumn = useShowStore((s) => s.duplicateColumn);
   const removeColumn = useShowStore((s) => s.removeColumn);
+  const reorderColumns = useShowStore((s) => s.reorderColumns);
   const setClip = useShowStore((s) => s.setClip);
   const assignMediaClip = useShowStore((s) => s.assignMediaClip);
   const assignPatternClip = useShowStore((s) => s.assignPatternClip);
@@ -48,6 +50,8 @@ export const DashboardGrid: React.FC = () => {
   const assignSolidClip = useShowStore((s) => s.assignSolidClip);
 
   const [pickerCell, setPickerCell] = useState<{ columnId: string; layerId: string } | null>(null);
+  const [draggingColId, setDraggingColId] = useState<string | null>(null);
+  const [dragOverColId, setDragOverColId] = useState<string | null>(null);
 
   // Drag-resizable column width (persisted); clip cell height scales with it
   const [colWidth, setColWidthRaw] = useState<number>(() => {
@@ -144,16 +148,56 @@ export const DashboardGrid: React.FC = () => {
                 Layers ({layers.length})
               </th>
 
-              {/* Column Headers */}
+              {/* Column Headers (Draggable to Reorder) */}
               {columns.map((col) => {
                 const isActive = col.id === activeColumnId;
                 const isSelected =
                   selection?.type === "column" && selection.columnId === col.id;
+                const isDragging = draggingColId === col.id;
+                const isDragOver = dragOverColId === col.id && draggingColId !== col.id;
                 return (
                   <th
                     key={col.id}
+                    draggable
+                    onDragStart={(e) => {
+                      if (colDragRef.current) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDraggingColId(col.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("application/x-fpb-column", col.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingColId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverColId !== col.id) setDragOverColId(col.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColId === col.id) setDragOverColId(null);
+                    }}
+                    onDrop={(e) => {
+                      const fromId =
+                        e.dataTransfer.getData("application/x-fpb-column") || draggingColId;
+                      if (fromId && fromId !== col.id) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        reorderColumns(fromId, col.id);
+                      }
+                      setDraggingColId(null);
+                      setDragOverColId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingColId(null);
+                      setDragOverColId(null);
+                    }}
                     style={{ width: colWidth, minWidth: colWidth, maxWidth: colWidth }}
                     className={`relative border-b border-r border-[#232a3b] p-0 align-top transition ${
+                      isDragging ? "opacity-40" : ""
+                    } ${
+                      isDragOver ? "ring-2 ring-inset ring-cyan-400 bg-cyan-500/15" : ""
+                    } ${
                       isActive
                         ? "bg-emerald-500/15"
                         : isSelected
@@ -167,13 +211,19 @@ export const DashboardGrid: React.FC = () => {
                     />
                     <div className="p-2 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-1">
+                        <span
+                          className="cursor-grab active:cursor-grabbing text-slate-500 hover:text-cyan-300 shrink-0 -ml-0.5"
+                          title="Drag to reorder column"
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </span>
                         <button
                           onClick={() => {
                             triggerColumn(col.id);
                             setSelection({ type: "column", columnId: col.id });
                           }}
                           className="flex items-center gap-1.5 text-left min-w-0 group flex-1"
-                          title="Click to Trigger Column Live"
+                          title="Click to Trigger Column Live • Drag header to reorder"
                         >
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${

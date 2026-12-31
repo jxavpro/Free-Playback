@@ -61,6 +61,7 @@ function makeClip(partial: Partial<ClipItem> & Pick<ClipItem, "name" | "kind">):
     playbackRate: 1,
     volume: 1,
     loopMode: "loop",
+    scaleMode: "fit",
     scaleX: 1,
     scaleY: 1,
     offsetX: 0,
@@ -116,122 +117,14 @@ function createInitialShow(): {
     {
       id: "col-1",
       number: "01",
-      name: "Lineup & Calibration",
+      name: "Cue 1",
       color: "#0ea5e9",
       transition: "fade",
       transitionDuration: 0.6,
       autoFollow: false,
       autoFollowDelay: 0,
-      notes: "Use to verify HDMI/DP projector alignment and aspect ratio",
-      clips: {
-        "layer-bg": makeClip({
-          name: "Alignment Grid 16:9",
-          kind: "pattern",
-          pattern: "alignment",
-          duration: 60,
-        }),
-      },
-    },
-    {
-      id: "col-2",
-      number: "02",
-      name: "SMPTE Color Bars",
-      color: "#f59e0b",
-      transition: "cut",
-      transitionDuration: 0.3,
-      autoFollow: false,
-      autoFollowDelay: 0,
-      notes: "Color & sync pulse check",
-      clips: {
-        "layer-bg": makeClip({
-          name: "SMPTE Bars + Sync",
-          kind: "pattern",
-          pattern: "smpte",
-          duration: 60,
-        }),
-      },
-    },
-    {
-      id: "col-3",
-      number: "03",
-      name: "Doors Open Backdrop",
-      color: "#8b5cf6",
-      transition: "fade",
-      transitionDuration: 1.5,
-      autoFollow: false,
-      autoFollowDelay: 0,
-      notes: "Ambient stage wash for audience walk-in",
-      clips: {
-        "layer-bg": makeClip({
-          name: "Aurora Stage Wash",
-          kind: "pattern",
-          pattern: "gradient",
-          duration: 120,
-        }),
-      },
-    },
-    {
-      id: "col-4",
-      number: "04",
-      name: "Show Opener Stinger",
-      color: "#ec4899",
-      transition: "wipeLeft",
-      transitionDuration: 0.8,
-      autoFollow: false,
-      autoFollowDelay: 0,
-      notes: "High-energy opener with additive pulse layer",
-      clips: {
-        "layer-bg": makeClip({
-          name: "Aurora Stage Wash",
-          kind: "pattern",
-          pattern: "gradient",
-          duration: 60,
-        }),
-        "layer-mid": makeClip({
-          name: "KEYNOTE LIVE",
-          kind: "pattern",
-          pattern: "pulse",
-          duration: 30,
-        }),
-      },
-    },
-    {
-      id: "col-5",
-      number: "05",
-      name: "Live Timecode Check",
-      color: "#10b981",
-      transition: "fade",
-      transitionDuration: 0.5,
-      autoFollow: false,
-      autoFollowDelay: 0,
-      notes: "SMPTE master clock verification",
-      clips: {
-        "layer-bg": makeClip({
-          name: "Master Timecode",
-          kind: "pattern",
-          pattern: "timecode",
-          duration: 60,
-        }),
-      },
-    },
-    {
-      id: "col-6",
-      number: "06",
-      name: "House Blackout",
-      color: "#475569",
-      transition: "dipBlack",
-      transitionDuration: 1.2,
-      autoFollow: false,
-      autoFollowDelay: 0,
-      notes: "Clean fade to black",
-      clips: {
-        "layer-bg": makeClip({
-          name: "Solid Black",
-          kind: "solid",
-          solidColor: "#000000",
-          duration: 10,
-        }),
-      },
+      notes: "",
+      clips: {},
     },
   ];
 
@@ -363,6 +256,7 @@ interface ShowStore {
   duplicateColumn: (columnId: string) => void;
   removeColumn: (columnId: string) => void;
   updateColumn: (columnId: string, patch: Partial<CueColumn>) => void;
+  reorderColumns: (fromId: string, toId: string) => void;
 
   // Clips
   setClip: (columnId: string, layerId: string, clip: ClipItem | null) => void;
@@ -449,13 +343,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   activeTab: "dashboard",
   layers: initial.layers,
   columns: initial.columns,
-  activeColumnId: initial.columns[2].id, // Start on Aurora Stage Wash so preview looks alive immediately
+  activeColumnId: initial.columns[0].id, // Start with a clean empty canvas
   previousColumnId: null,
   transitionStartedAt: 0,
   selection: {
-    type: "clip",
-    columnId: initial.columns[2].id,
-    layerId: initial.layers[0].id,
+    type: "column",
+    columnId: initial.columns[0].id,
   },
 
   isPlaying: true,
@@ -887,6 +780,25 @@ export const useShowStore = create<ShowStore>((set, get) => ({
     get().syncOutputsNow();
   },
 
+  reorderColumns: (fromId, toId) => {
+    if (fromId === toId) return;
+    set((s) => {
+      const fromIdx = s.columns.findIndex((c) => c.id === fromId);
+      const toIdx = s.columns.findIndex((c) => c.id === toId);
+      if (fromIdx === -1 || toIdx === -1) return s;
+      const next = [...s.columns];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return {
+        columns: next.map((c, idx) => ({
+          ...c,
+          number: String(idx + 1).padStart(2, "0"),
+        })),
+      };
+    });
+    get().syncOutputsNow();
+  },
+
   setClip: (columnId, layerId, clip) => {
     set((s) => ({
       columns: s.columns.map((c) => {
@@ -949,6 +861,7 @@ export const useShowStore = create<ShowStore>((set, get) => ({
   },
 
   assignMediaClip: (columnId, layerId, media) => {
+    const existing = get().columns.find((c) => c.id === columnId)?.clips[layerId];
     get().setClip(
       columnId,
       layerId,
@@ -958,6 +871,12 @@ export const useShowStore = create<ShowStore>((set, get) => ({
         src: media.src,
         filePath: media.filePath,
         duration: media.kind === "image" ? 30 : 0,
+        scaleMode: existing?.scaleMode ?? "fit",
+        scaleX: existing?.scaleX ?? 1,
+        scaleY: existing?.scaleY ?? 1,
+        offsetX: existing?.offsetX ?? 0,
+        offsetY: existing?.offsetY ?? 0,
+        rotation: existing?.rotation ?? 0,
       })
     );
     set({ selection: { type: "clip", columnId, layerId } });

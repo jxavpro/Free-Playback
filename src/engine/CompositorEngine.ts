@@ -2,6 +2,7 @@ import type {
   BlendMode,
   CanvasSlice,
   ClipColorGrade,
+  ClipScaleMode,
   CornerPin,
   EdgeBlend,
   OutputSignalMode,
@@ -32,6 +33,7 @@ export interface RenderLayerInput {
   opacity: number;
   blendMode: BlendMode;
   cornerPin: CornerPin;
+  scaleMode?: ClipScaleMode;
   scaleX: number;
   scaleY: number;
   offsetX: number;
@@ -663,10 +665,38 @@ export class CompositorEngine {
       if (alpha <= 0.001) continue;
 
       const genInt = generatorToInt(layer.gpuGenerator);
+      let srcW = 0;
+      let srcH = 0;
       if (genInt === 0) {
         if (!layer.source) continue;
         const meta = this.getOrCreateTexture(layer.id);
         if (!this.uploadSourceIfChanged(meta, layer.source, layer.videoFrameId)) continue;
+        srcW = meta.lastWidth;
+        srcH = meta.lastHeight;
+      }
+
+      // Preserve natural aspect ratio ("fit" = keep scale, "fill" = cover, "stretch" = raw)
+      let aspectScaleX = 1;
+      let aspectScaleY = 1;
+      const mode = layer.scaleMode ?? "fit";
+      if (genInt === 0 && mode !== "stretch" && srcW > 0 && srcH > 0 && w > 0 && h > 0) {
+        const srcAspect = srcW / srcH;
+        const canvasAspect = w / h;
+        if (Math.abs(srcAspect - canvasAspect) > 0.001) {
+          if (mode === "fit") {
+            if (srcAspect > canvasAspect) {
+              aspectScaleY = canvasAspect / srcAspect;
+            } else {
+              aspectScaleX = srcAspect / canvasAspect;
+            }
+          } else if (mode === "fill") {
+            if (srcAspect > canvasAspect) {
+              aspectScaleX = srcAspect / canvasAspect;
+            } else {
+              aspectScaleY = canvasAspect / srcAspect;
+            }
+          }
+        }
       }
 
       this.applyBlendMode(gl, layer.blendMode);
@@ -685,7 +715,7 @@ export class CompositorEngine {
       const solid = layer.solidColor ?? [0, 0, 0];
 
       gl.uniformMatrix3fv(this.uniforms.uHomography, false, homography);
-      gl.uniform2f(this.uniforms.uScale, layer.scaleX, layer.scaleY);
+      gl.uniform2f(this.uniforms.uScale, layer.scaleX * aspectScaleX, layer.scaleY * aspectScaleY);
       gl.uniform2f(this.uniforms.uOffset, layer.offsetX, layer.offsetY);
       gl.uniform1f(this.uniforms.uRotation, (layer.rotation * Math.PI) / 180);
       gl.uniform1f(this.uniforms.uOpacity, alpha);

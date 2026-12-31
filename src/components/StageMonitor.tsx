@@ -7,6 +7,7 @@ import {
   type RenderLayerInput,
 } from "../engine/CompositorEngine";
 import { MediaPool, formatClockShort, formatTimecode } from "../engine/MediaPool";
+import { syncNativeClock } from "../lib/tauriBridge";
 import { useShowStore } from "../store/useShowStore";
 import type { ClipItem, CornerPin, Layer } from "../types/show";
 
@@ -224,15 +225,26 @@ export const StageMonitor: React.FC = () => {
           state.setActiveVideoTiming(vTime, vDur);
         }
 
-        // Broadcast console master clock ~1Hz so output windows can correct drift
+        // Feed monotonic console audio/video clock to native Rust wgpu projector at 10Hz (zero JSON overhead)
+        const hasLiveOutputs = state.outputs.some((o) => o.enabled);
+        if (hasLiveOutputs && masterVid && !masterVid.seeking) {
+          syncNativeClock(
+            state.isScrubbing ? state.activeVideoTime : masterVid.currentTime,
+            masterVid.playbackRate || 1,
+            state.isPlaying && !masterVid.paused,
+            state.isScrubbing
+          );
+        }
+
+        // Broadcast console master clock ~2Hz for WebView2 fallback output windows
         clockPublishAccumulator += 0.1;
         if (
-          clockPublishAccumulator >= 1 &&
+          clockPublishAccumulator >= 0.5 &&
           masterVid &&
           !masterVid.paused &&
           !masterVid.seeking &&
           !state.isScrubbing &&
-          state.outputs.some((o) => o.enabled)
+          hasLiveOutputs
         ) {
           clockPublishAccumulator = 0;
           state.publishMasterClock(masterVid.currentTime, masterVid.playbackRate || 1);
@@ -281,6 +293,7 @@ export const StageMonitor: React.FC = () => {
             opacity: layer.opacity * opacityMult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
+            scaleMode: clip.scaleMode ?? "fit",
             scaleX: clip.scaleX,
             scaleY: clip.scaleY,
             offsetX: clip.offsetX,

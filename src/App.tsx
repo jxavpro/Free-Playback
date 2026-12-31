@@ -257,8 +257,10 @@ export const App: React.FC = () => {
   return (
     <div
       onDragOver={(e) => {
-        e.preventDefault();
-        if (!isTauriRuntime()) setIsDraggingFiles(true);
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          if (!isTauriRuntime()) setIsDraggingFiles(true);
+        }
       }}
       onDragLeave={(e) => {
         if (!isTauriRuntime() && e.currentTarget === e.target) setIsDraggingFiles(false);

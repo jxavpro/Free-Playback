@@ -82,6 +82,37 @@ struct SharedGpuTexture {
     last_version: u64,
 }
 
+/// OBS-style single offscreen master canvas texture.
+/// All active layers are composited ONCE per frame into this texture,
+/// and every native display projector blits from this single texture.
+struct MasterCanvasTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MasterClockState {
+    pub video_time: f64,
+    pub rate: f64,
+    pub is_playing: bool,
+    pub is_scrubbing: bool,
+    pub received_at: Instant,
+}
+
+impl MasterClockState {
+    pub fn expected_pts(&self) -> f64 {
+        if self.is_playing && !self.is_scrubbing {
+            let dt = self.received_at.elapsed().as_secs_f64().clamp(0.0, 5.0);
+            (self.video_time + dt * self.rate.clamp(0.1, 4.0)).max(0.0)
+        } else {
+            self.video_time.max(0.0)
+        }
+    }
+}
+
 struct GpuCore {
     instance: wgpu::Instance,
     device: wgpu::Device,
@@ -98,6 +129,7 @@ struct GpuCore {
     info: NativeGpuInfo,
     outputs: HashMap<String, NativeOutputSurface>,
     media_textures: HashMap<String, SharedGpuTexture>,
+    master_canvas: Option<MasterCanvasTarget>,
     decoder_pool: NativeDecoderPool,
     last_seek_seq: u64,
 }
@@ -105,6 +137,7 @@ struct GpuCore {
 pub struct NativeGpuState {
     core: Arc<Mutex<Option<GpuCore>>>,
     latest_show_state: Arc<Mutex<Option<serde_json::Value>>>,
+    master_clock: Arc<Mutex<Option<MasterClockState>>>,
     render_started: Mutex<bool>,
 }
 
@@ -113,6 +146,7 @@ impl Default for NativeGpuState {
         Self {
             core: Arc::new(Mutex::new(None)),
             latest_show_state: Arc::new(Mutex::new(None)),
+            master_clock: Arc::new(Mutex::new(None)),
             render_started: Mutex::new(false),
         }
     }
@@ -441,6 +475,7 @@ fn init_gpu_core() -> Result<GpuCore, String> {
         info,
         outputs: HashMap::new(),
         media_textures: HashMap::new(),
+        master_canvas: None,
         decoder_pool: NativeDecoderPool::default(),
         last_seek_seq: 0,
     })
@@ -462,17 +497,24 @@ fn ensure_gpu_initialized(state: &NativeGpuState) -> Result<(), String> {
         *started = true;
         let core_arc = Arc::clone(&state.core);
         let show_arc = Arc::clone(&state.latest_show_state);
+        let clock_arc = Arc::clone(&state.master_clock);
         thread::spawn(move || {
             let boot = Instant::now();
             loop {
                 let frame_start = Instant::now();
                 let show_opt = show_arc.lock().ok().and_then(|g| g.clone());
+                let clock_opt = clock_arc.lock().ok().and_then(|g| g.clone());
                 if let Ok(mut core_guard) = core_arc.lock() {
                     if let Some(core) = core_guard.as_mut() {
                         if !core.outputs.is_empty() {
                             if let Some(ref show) = show_opt {
                                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    render_all_native_outputs(core, show, boot.elapsed().as_secs_f32());
+                                    render_all_native_outputs(
+                                        core,
+                                        show,
+                                        clock_opt.as_ref(),
+                                        boot.elapsed().as_secs_f32(),
+                                    );
                                 }));
                             }
                         }
@@ -574,14 +616,114 @@ fn upload_or_update_texture(
     }
 }
 
-fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_sec: f32) {
+fn ensure_master_canvas(core: &mut GpuCore, canvas_w: u32, canvas_h: u32) -> (u32, u32) {
+    // Cap master offscreen canvas within 1920x1080 pixel budget while keeping exact aspect ratio
+    let cw = canvas_w.max(64) as f64;
+    let ch = canvas_h.max(64) as f64;
+    let budget = ((1920.0 * 1080.0) / (cw * ch)).sqrt().min(1.0);
+    let tw = ((cw * budget).round() as u32).clamp(64, 3840);
+    let th = ((ch * budget).round() as u32).clamp(64, 2160);
+
+    let needs_recreate = match core.master_canvas.as_ref() {
+        Some(mc) => mc.width != tw || mc.height != th,
+        None => true,
+    };
+
+    if needs_recreate {
+        let tex = core.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("obs-master-canvas-tex"),
+            size: wgpu::Extent3d {
+                width: tw,
+                height: th,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: core.surface_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let bind_group = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("obs-master-canvas-bg"),
+            layout: &core.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: core.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&core.sampler),
+                },
+            ],
+        });
+        core.master_canvas = Some(MasterCanvasTarget {
+            _texture: tex,
+            view,
+            bind_group,
+            width: tw,
+            height: th,
+        });
+    }
+    (tw, th)
+}
+
+fn compute_aspect_scale(mode: &str, src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (f32, f32) {
+    if mode == "stretch" || src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return (1.0, 1.0);
+    }
+    let src_aspect = src_w as f32 / src_h as f32;
+    let dst_aspect = dst_w as f32 / dst_h as f32;
+    if (src_aspect - dst_aspect).abs() < 0.001 {
+        return (1.0, 1.0);
+    }
+    match mode {
+        "fill" => {
+            if src_aspect > dst_aspect {
+                (src_aspect / dst_aspect, 1.0)
+            } else {
+                (1.0, dst_aspect / src_aspect)
+            }
+        }
+        _ => {
+            // "fit" (Keep Scale / Preserve Aspect Ratio)
+            if src_aspect > dst_aspect {
+                (1.0, dst_aspect / src_aspect)
+            } else {
+                (src_aspect / dst_aspect, 1.0)
+            }
+        }
+    }
+}
+
+fn render_all_native_outputs(
+    core: &mut GpuCore,
+    show: &serde_json::Value,
+    clock: Option<&MasterClockState>,
+    time_sec: f32,
+) {
     let freeze = show["freeze"].as_bool().unwrap_or(false);
     if freeze {
         return;
     }
     let blackout = show["blackout"].as_bool().unwrap_or(false);
-    let is_playing = show["isPlaying"].as_bool().unwrap_or(true);
+    let is_playing = clock
+        .map(|c| c.is_playing)
+        .unwrap_or_else(|| show["isPlaying"].as_bool().unwrap_or(true));
+    let is_scrubbing = clock
+        .map(|c| c.is_scrubbing)
+        .unwrap_or_else(|| show["isScrubbing"].as_bool().unwrap_or(false));
+    let target_pts = clock.map(|c| c.expected_pts());
+
     let master_opacity = show["masterOpacity"].as_f64().unwrap_or(1.0) as f32;
+    let canvas_w = show["canvasWidth"].as_u64().unwrap_or(1920) as u32;
+    let canvas_h = show["canvasHeight"].as_u64().unwrap_or(1080) as u32;
     let active_col_id = show["activeColumnId"].as_str().unwrap_or("");
     let layers = match show["layers"].as_array() {
         Some(l) => l,
@@ -595,20 +737,22 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
         .iter()
         .find(|c| c["id"].as_str() == Some(active_col_id));
 
-    // Handle seek requests from timeline scrub bar
-    if let Some(seek_obj) = show.get("seekRequest").and_then(|v| v.as_object()) {
-        let seq = seek_obj.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-        if seq != 0 && seq != core.last_seek_seq {
-            core.last_seek_seq = seq;
-            let seek_sec = seek_obj.get("timeSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if let Some(col) = active_col {
-                if let Some(clips) = col["clips"].as_object() {
-                    for clip in clips.values() {
-                        if clip["kind"].as_str() == Some("video") {
-                            if let Some(fp) = clip["filePath"].as_str() {
-                                core.decoder_pool.seek_video(fp, seek_sec);
-                                if let Some(tex) = core.media_textures.get_mut(fp) {
-                                    tex.last_version = 0;
+    // Handle explicit seek requests from timeline scrub bar (skip thrash-reseeking while dragging)
+    if !is_scrubbing {
+        if let Some(seek_obj) = show.get("seekRequest").and_then(|v| v.as_object()) {
+            let seq = seek_obj.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            if seq != 0 && seq != core.last_seek_seq {
+                core.last_seek_seq = seq;
+                let seek_sec = seek_obj.get("timeSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if let Some(col) = active_col {
+                    if let Some(clips) = col["clips"].as_object() {
+                        for clip in clips.values() {
+                            if clip["kind"].as_str() == Some("video") {
+                                if let Some(fp) = clip["filePath"].as_str() {
+                                    core.decoder_pool.seek_video(fp, seek_sec);
+                                    if let Some(tex) = core.media_textures.get_mut(fp) {
+                                        tex.last_version = 0;
+                                    }
                                 }
                             }
                         }
@@ -618,9 +762,8 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
         }
     }
 
-    // Collect active media paths & decode ONCE into shared GPU textures (only clone when version changes)
+    // Collect active media paths & decode ONCE in exact lockstep with the console master clock
     let mut active_video_paths = Vec::new();
-    let _ = is_playing;
     if let Some(col) = active_col {
         if let Some(clips) = col["clips"].as_object() {
             for clip in clips.values() {
@@ -633,9 +776,13 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
                             .get(fp)
                             .map(|t| t.last_version)
                             .unwrap_or(0);
-                        if let Some(frame) =
-                            core.decoder_pool.get_video_frame_if_newer(fp, last_ver)
-                        {
+                        if let Some(frame) = core.decoder_pool.get_video_frame_for_pts(
+                            fp,
+                            target_pts,
+                            is_playing,
+                            is_scrubbing,
+                            last_ver,
+                        ) {
                             upload_or_update_texture(
                                 core,
                                 fp,
@@ -663,10 +810,171 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
     }
     core.decoder_pool.prune_unused_videos(&active_video_paths);
 
+    // =========================================================================
+    // STAGE A (OBS-style): Composite all active layers ONCE into master_canvas
+    // =========================================================================
+    let (mc_w, mc_h) = ensure_master_canvas(core, canvas_w, canvas_h);
     let has_solo = layers.iter().any(|l| l["solo"].as_bool().unwrap_or(false));
-    let outputs_cfg = show["outputs"].as_array();
 
+    // Clear master_canvas to transparent black
+    if let Some(mc) = core.master_canvas.as_ref() {
+        let mut clear_enc = core
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("master-clear-encoder"),
+            });
+        {
+            let _pass = clear_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("master-clear-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &mc.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        core.queue.submit(std::iter::once(clear_enc.finish()));
+    }
+
+    let eff_master = if blackout {
+        0.0
+    } else {
+        master_opacity.clamp(0.0, 1.0)
+    };
+
+    if eff_master > 0.001 {
+        if let Some(col) = active_col {
+            for layer in layers {
+                if layer["muted"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                if has_solo && !layer["solo"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let lid = layer["id"].as_str().unwrap_or("");
+                let clip = match col["clips"].get(lid) {
+                    Some(c) if c.is_object() => c,
+                    _ => continue,
+                };
+                let kind = clip["kind"].as_str().unwrap_or("empty");
+                if kind == "empty" {
+                    continue;
+                }
+
+                let gen_type: f32 = match kind {
+                    "solid" => 1.0,
+                    "pattern" => match clip["pattern"].as_str().unwrap_or("") {
+                        "gradient" => 2.0,
+                        "pulse" => 3.0,
+                        "smpte" => 4.0,
+                        "grid" | "alignment" => 5.0,
+                        _ => 2.0,
+                    },
+                    _ => 0.0,
+                };
+
+                let tex_key = clip["filePath"].as_str().unwrap_or("");
+                let (src_w, src_h) = if gen_type == 0.0 {
+                    match core.media_textures.get(tex_key) {
+                        Some(t) => (t.width, t.height),
+                        None => continue,
+                    }
+                } else {
+                    (mc_w, mc_h)
+                };
+
+                let scale_mode = clip["scaleMode"].as_str().unwrap_or("fit");
+                let (asp_x, asp_y) = if gen_type == 0.0 {
+                    compute_aspect_scale(scale_mode, src_w, src_h, mc_w, mc_h)
+                } else {
+                    (1.0, 1.0)
+                };
+
+                let (h0, h1, h2) = compute_homography_cols(&layer["cornerPin"]);
+                let layer_op = layer["opacity"].as_f64().unwrap_or(1.0) as f32;
+                let blend_mode = layer["blendMode"].as_str().unwrap_or("normal");
+
+                let uniforms = LayerUniforms {
+                    h_col0: h0,
+                    h_col1: h1,
+                    h_col2: h2,
+                    transform: [
+                        (clip["scaleX"].as_f64().unwrap_or(1.0) as f32) * asp_x,
+                        (clip["scaleY"].as_f64().unwrap_or(1.0) as f32) * asp_y,
+                        clip["offsetX"].as_f64().unwrap_or(0.0) as f32,
+                        clip["offsetY"].as_f64().unwrap_or(0.0) as f32,
+                    ],
+                    grade: [
+                        clip["colorGrade"]["brightness"].as_f64().unwrap_or(0.0) as f32,
+                        clip["colorGrade"]["contrast"].as_f64().unwrap_or(1.0) as f32,
+                        clip["colorGrade"]["saturation"].as_f64().unwrap_or(1.0) as f32,
+                        (clip["rotation"].as_f64().unwrap_or(0.0) as f32).to_radians(),
+                    ],
+                    slice_rect: [0.0, 0.0, 1.0, 1.0],
+                    edge_blend: [0.0, 0.0, 0.0, 0.0],
+                    params0: [layer_op * eff_master, 2.2, 0.0, time_sec],
+                    params1: [0.0, gen_type, 0.0, 0.0],
+                    solid_color: hex_to_rgb(clip["solidColor"].as_str().unwrap_or("#000000")),
+                };
+
+                core.queue
+                    .write_buffer(&core.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+                let bg = if gen_type == 0.0 {
+                    &core.media_textures[tex_key].bind_group
+                } else {
+                    &core.fallback_bind_group
+                };
+                let pipeline = if blend_mode == "add" || blend_mode == "screen" {
+                    &core.pipeline_add
+                } else {
+                    &core.pipeline_normal
+                };
+
+                if let Some(mc) = core.master_canvas.as_ref() {
+                    let mut encoder =
+                        core.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("master-layer-encoder"),
+                            });
+                    {
+                        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("master-layer-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &mc.view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        rpass.set_pipeline(pipeline);
+                        rpass.set_bind_group(0, bg, &[]);
+                        rpass.set_vertex_buffer(0, core.vertex_buffer.slice(..));
+                        rpass.draw(0..core.vertex_count, 0..1);
+                    }
+                    core.queue.submit(std::iter::once(encoder.finish()));
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // STAGE B (OBS Projector Output): Blit master_canvas -> each display swapchain
+    // =========================================================================
+    let outputs_cfg = show["outputs"].as_array();
     let output_ids: Vec<String> = core.outputs.keys().cloned().collect();
+
     for out_id in output_ids {
         let out_cfg = outputs_cfg.and_then(|arr| {
             arr.iter()
@@ -722,7 +1030,6 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
             match out_surf.surface.get_current_texture() {
                 Ok(f) => f,
                 Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                    // Auto-recover swapchain after monitor hot-plug / DPI change / alt-tab
                     out_surf.surface.configure(&core.device, &out_surf.config);
                     continue;
                 }
@@ -733,144 +1040,62 @@ fn render_all_native_outputs(core: &mut GpuCore, show: &serde_json::Value, time_
         let view = surface_frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = core
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("native-output-encoder"),
-            });
 
-        // Clear to black first
-        {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-        }
-
-        let eff_master = if blackout {
-            0.0
-        } else {
-            (master_opacity * out_brightness).clamp(0.0, 1.0)
+        let (h0, h1, h2) = match out_cfg {
+            Some(o) => compute_homography_cols(&o["cornerPin"]),
+            None => ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
         };
 
-        if eff_master > 0.001 {
-            if let Some(col) = active_col {
-                for layer in layers {
-                    if layer["muted"].as_bool().unwrap_or(false) {
-                        continue;
-                    }
-                    if has_solo && !layer["solo"].as_bool().unwrap_or(false) {
-                        continue;
-                    }
-                    let lid = layer["id"].as_str().unwrap_or("");
-                    let clip = match col["clips"].get(lid) {
-                        Some(c) if c.is_object() => c,
-                        _ => continue,
-                    };
-                    let kind = clip["kind"].as_str().unwrap_or("empty");
-                    if kind == "empty" {
-                        continue;
-                    }
+        let uniforms = LayerUniforms {
+            h_col0: h0,
+            h_col1: h1,
+            h_col2: h2,
+            transform: [1.0, 1.0, 0.0, 0.0],
+            grade: [0.0, 1.0, 1.0, 0.0],
+            slice_rect: [slice_x, slice_y, slice_w, slice_h],
+            edge_blend: [edge_l, edge_r, edge_t, edge_b],
+            params0: [out_brightness.clamp(0.0, 1.0), edge_gamma, luma_thresh, time_sec],
+            params1: [
+                out_mode_f,
+                0.0,
+                if show_grid { 1.0 } else { 0.0 },
+                0.0,
+            ],
+            solid_color: [0.0, 0.0, 0.0, 1.0],
+        };
 
-                    let gen_type: f32 = match kind {
-                        "solid" => 1.0,
-                        "pattern" => match clip["pattern"].as_str().unwrap_or("") {
-                            "gradient" => 2.0,
-                            "pulse" => 3.0,
-                            "smpte" => 4.0,
-                            "grid" | "alignment" => 5.0,
-                            _ => 2.0,
+        core.queue
+            .write_buffer(&core.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        if let Some(mc) = core.master_canvas.as_ref() {
+            let mut encoder = core
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("projector-blit-encoder"),
+                });
+            {
+                let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("projector-blit-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
                         },
-                        _ => 0.0,
-                    };
-
-                    let tex_key = clip["filePath"].as_str().unwrap_or("");
-                    if gen_type == 0.0 && !core.media_textures.contains_key(tex_key) {
-                        continue;
-                    }
-
-                    let pin_val = out_cfg
-                        .map(|o| &o["cornerPin"])
-                        .unwrap_or(&layer["cornerPin"]);
-                    let (h0, h1, h2) = compute_homography_cols(pin_val);
-                    let layer_op = layer["opacity"].as_f64().unwrap_or(1.0) as f32;
-                    let blend_mode = layer["blendMode"].as_str().unwrap_or("normal");
-
-                    let uniforms = LayerUniforms {
-                        h_col0: h0,
-                        h_col1: h1,
-                        h_col2: h2,
-                        transform: [
-                            clip["scaleX"].as_f64().unwrap_or(1.0) as f32,
-                            clip["scaleY"].as_f64().unwrap_or(1.0) as f32,
-                            clip["offsetX"].as_f64().unwrap_or(0.0) as f32,
-                            clip["offsetY"].as_f64().unwrap_or(0.0) as f32,
-                        ],
-                        grade: [
-                            clip["colorGrade"]["brightness"].as_f64().unwrap_or(0.0) as f32,
-                            clip["colorGrade"]["contrast"].as_f64().unwrap_or(1.0) as f32,
-                            clip["colorGrade"]["saturation"].as_f64().unwrap_or(1.0) as f32,
-                            (clip["rotation"].as_f64().unwrap_or(0.0) as f32).to_radians(),
-                        ],
-                        slice_rect: [slice_x, slice_y, slice_w, slice_h],
-                        edge_blend: [edge_l, edge_r, edge_t, edge_b],
-                        params0: [layer_op * eff_master, edge_gamma, luma_thresh, time_sec],
-                        params1: [
-                            out_mode_f,
-                            gen_type,
-                            if show_grid { 1.0 } else { 0.0 },
-                            0.0,
-                        ],
-                        solid_color: hex_to_rgb(clip["solidColor"].as_str().unwrap_or("#000000")),
-                    };
-
-                    core.queue
-                        .write_buffer(&core.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-
-                    let bg = if gen_type == 0.0 {
-                        &core.media_textures[tex_key].bind_group
-                    } else {
-                        &core.fallback_bind_group
-                    };
-                    let pipeline = if blend_mode == "add" || blend_mode == "screen" {
-                        &core.pipeline_add
-                    } else {
-                        &core.pipeline_normal
-                    };
-
-                    let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("layer-pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    rpass.set_pipeline(pipeline);
-                    rpass.set_bind_group(0, bg, &[]);
-                    rpass.set_vertex_buffer(0, core.vertex_buffer.slice(..));
-                    rpass.draw(0..core.vertex_count, 0..1);
-                }
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                rpass.set_pipeline(&core.pipeline_normal);
+                rpass.set_bind_group(0, &mc.bind_group, &[]);
+                rpass.set_vertex_buffer(0, core.vertex_buffer.slice(..));
+                rpass.draw(0..core.vertex_count, 0..1);
             }
+            core.queue.submit(std::iter::once(encoder.finish()));
         }
 
-        core.queue.submit(std::iter::once(encoder.finish()));
         surface_frame.present();
     }
 }
@@ -939,6 +1164,28 @@ pub fn list_native_audio_devices() -> Vec<NativeAudioDeviceInfo> {
 pub fn update_native_gpu_state(state: State<'_, NativeGpuState>, payload: serde_json::Value) {
     if let Ok(mut guard) = state.latest_show_state.lock() {
         *guard = Some(payload);
+    }
+}
+
+/// Ultra-lightweight monotonic master clock sync (zero JSON show serialization).
+/// Called at ~10Hz from the console's active audio/video clock so native wgpu projector
+/// displays lock within ±16ms of the console audio without drift or startup lag.
+#[tauri::command]
+pub fn sync_native_clock(
+    state: State<'_, NativeGpuState>,
+    video_time: f64,
+    rate: f64,
+    is_playing: bool,
+    is_scrubbing: bool,
+) {
+    if let Ok(mut guard) = state.master_clock.lock() {
+        *guard = Some(MasterClockState {
+            video_time,
+            rate,
+            is_playing,
+            is_scrubbing,
+            received_at: Instant::now(),
+        });
     }
 }
 

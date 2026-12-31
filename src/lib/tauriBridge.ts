@@ -139,6 +139,22 @@ export async function broadcastOutputState(payload: unknown): Promise<void> {
   }
 }
 
+export function syncNativeClock(
+  videoTime: number,
+  rate: number,
+  isPlaying: boolean,
+  isScrubbing: boolean
+): void {
+  if (isTauriRuntime()) {
+    tauriInvoke<void>("sync_native_clock", {
+      videoTime,
+      rate,
+      isPlaying,
+      isScrubbing,
+    }).catch(() => {});
+  }
+}
+
 export async function requestOutputSync(outputId: string): Promise<void> {
   if (isTauriRuntime()) {
     await tauriInvoke<void>("request_output_sync", { outputId });

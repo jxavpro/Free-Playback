@@ -206,6 +206,7 @@ export const InspectorPanel: React.FC = () => {
                 <button
                   onClick={() =>
                     updateClip(selectedCol.id, selectedLayer.id, {
+                      scaleMode: "fit",
                       scaleX: 1,
                       scaleY: 1,
                       offsetX: 0,
@@ -217,6 +218,37 @@ export const InspectorPanel: React.FC = () => {
                 >
                   <RotateCcw className="w-2.5 h-2.5" /> Reset
                 </button>
+              </div>
+
+              {/* Scale Mode (Keep Aspect / Fill / Stretch) */}
+              <div className="space-y-1">
+                <div className="text-[10px] text-slate-400">Aspect / Fit Mode</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: "fit", label: "Keep Scale" },
+                      { id: "fill", label: "Fill Crop" },
+                      { id: "stretch", label: "Stretch" },
+                    ] as const
+                  ).map((m) => {
+                    const active = (selectedClip.scaleMode ?? "fit") === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        onClick={() =>
+                          updateClip(selectedCol.id, selectedLayer.id, { scaleMode: m.id })
+                        }
+                        className={`py-1 px-1.5 rounded text-[10px] font-semibold border transition ${
+                          active
+                            ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                            : "bg-[#161c29] border-[#263046] text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <label className="block space-y-1">

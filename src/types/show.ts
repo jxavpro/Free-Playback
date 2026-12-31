@@ -23,6 +23,8 @@ export type TransitionType = "cut" | "fade" | "dipBlack" | "wipeLeft" | "wipeRig
 
 export type LoopMode = "loop" | "playOncePause" | "playOnceClear" | "autoFollow";
 
+export type ClipScaleMode = "fit" | "fill" | "stretch";
+
 export interface CornerPin {
   tl: [number, number]; // normalized [0..1, 0..1]
   tr: [number, number];
@@ -50,6 +52,7 @@ export interface ClipItem {
   playbackRate: number; // 0.25 .. 2.0
   volume: number; // 0 .. 1
   loopMode: LoopMode;
+  scaleMode?: ClipScaleMode; // "fit" keeps natural aspect ratio (default)
   scaleX: number;
   scaleY: number;
   offsetX: number;

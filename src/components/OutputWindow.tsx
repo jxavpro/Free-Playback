@@ -215,6 +215,7 @@ export const OutputWindow: React.FC<{ outputId: string }> = ({ outputId }) => {
             opacity: layer.opacity * mult,
             blendMode: layer.blendMode,
             cornerPin: layer.cornerPin,
+            scaleMode: clip.scaleMode ?? "fit",
             scaleX: clip.scaleX,
             scaleY: clip.scaleY,
             offsetX: clip.offsetX,
